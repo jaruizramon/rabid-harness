@@ -1,0 +1,42 @@
+# Dependencies
+node_modules
+.npm/
+
+# Build output
+dist/
+packages/*/dist/
+packages/*/dist-chrome/
+packages/*/dist-firefox/
+target/
+.xwin-cache/
+*.tsbuildinfo
+*.node
+*.b64.js
+/result
+/result-*
+packages/coding-agent/binaries/
+packages/coding-agent/src/export/html/tool-views.generated.js
+packages/natives/npm/
+
+# Environment
+.env
+.venv
+
+# Editors
+.vscode/
+.zed/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+
+# Runtime state
+/runs/
+/wt/
+.parity/
+
+# Local machine benchmarks
+packages/coding-agent/bench/boot-baseline.json

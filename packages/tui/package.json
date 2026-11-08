@@ -1,0 +1,108 @@
+{
+  "type": "module",
+  "name": "@rabid/tui",
+  "version": "18.11.3",
+  "description": "Terminal User Interface library with differential rendering for efficient text-based applications",
+  "homepage": "https://github.com/rabid-harness/rabid-harness",
+  "author": { "name": "The Rabid Harness authors", "url": "https://github.com/rabid-harness/rabid-harness" },
+  "contributors": [
+    "Mario Zechner"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rabid-harness/rabid-harness.git",
+    "directory": "packages/tui"
+  },
+  "bugs": {
+    "url": "https://github.com/rabid-harness/rabid-harness/issues"
+  },
+  "keywords": [
+    "tui",
+    "terminal",
+    "ui",
+    "text-editor",
+    "differential-rendering",
+    "typescript",
+    "cli"
+  ],
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "check": "oxlint . && oxfmt --check --no-error-on-unmatched-pattern 'src/**/*.{ts,tsx}' '{test,bench,examples,scripts}/**/*.ts' '*.ts' && bun run check:types",
+    "check:types": "tsgo -p tsconfig.json --noEmit",
+    "lint": "oxlint .",
+    "test": "bun test --parallel test/*.test.ts",
+    "fix": "oxlint --fix --fix-suggestions . && bun run fmt",
+    "fmt": "oxfmt --no-error-on-unmatched-pattern 'src/**/*.{ts,tsx}' '{test,bench,examples,scripts}/**/*.ts' '*.ts'",
+    "gen:glyphs": "bun scripts/gen-glyphs.ts"
+  },
+  "dependencies": {
+    "@rabid/schema": "catalog:",
+    "@rabid/agent-core": "catalog:",
+    "@rabid/ai": "catalog:",
+    "@rabid/catalog": "catalog:",
+    "@rabid/natives": "catalog:",
+    "@rabid/utils": "catalog:",
+    "@rabid/wire": "catalog:",
+    "@rabid/snapcompact": "catalog:"
+  },
+  "devDependencies": {
+    "kitty-vt-wasm": "catalog:"
+  },
+  "engines": {
+    "bun": ">=1.3.14"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./theme": {
+      "types": "./src/theme/index.ts",
+      "import": "./src/theme/index.ts"
+    },
+    "./theme/defaults": {
+      "types": "./src/theme/defaults/index.ts",
+      "import": "./src/theme/defaults/index.ts"
+    },
+    "./theme/*": {
+      "types": "./src/theme/*.ts",
+      "import": "./src/theme/*.ts"
+    },
+    "./render": {
+      "types": "./src/render/index.ts",
+      "import": "./src/render/index.ts"
+    },
+    "./chrome": {
+      "types": "./src/chrome/index.ts",
+      "import": "./src/chrome/index.ts"
+    },
+    "./tools": {
+      "types": "./src/tools/index.ts",
+      "import": "./src/tools/index.ts"
+    },
+    "./status-line": {
+      "types": "./src/status-line/index.ts",
+      "import": "./src/status-line/index.ts"
+    },
+    "./*": {
+      "types": "./src/*.ts",
+      "import": "./src/*.ts"
+    },
+    "./components/*": {
+      "types": "./src/components/*.ts",
+      "import": "./src/components/*.ts"
+    },
+    "./native/*": {
+      "types": "./src/native/*.ts",
+      "import": "./src/native/*.ts"
+    },
+    "./*.js": "./src/*.ts"
+  }
+}
