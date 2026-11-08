@@ -278,6 +278,45 @@ describe("scene3d", () => {
 		await Bun.write(path, "");
 	});
 
+	it("flags a stair that arrives under a solid slab", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "slab", x: 0, y: 3, z: 0, w: 10, h: 0.2, d: 10 });
+		await run(tool, { op: "part", tag: "stair_1", x: 4, y: 0, z: 0, w: 1, h: 3, d: 0.3 });
+		const blocked = await run(tool, { op: "validate" });
+		expect(blocked.text).toContain("stair-blocked");
+	});
+
+	it("accepts a building whose upper slab has a stairwell", async () => {
+		const tool = makeTool();
+		const built = await run(tool, {
+			op: "building",
+			w: 12,
+			d: 8,
+			storeys: 2,
+			storeyHeight: 2.8,
+			cutaway: true,
+		});
+		expect(built.isError).toBe(false);
+		const res = await run(tool, { op: "validate" });
+		expect(res.text).toContain("no structural problems");
+	});
+
+	it("refuses to emit a scene whose stair is blocked by a slab", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "slab", x: 0, y: 3, z: 0, w: 10, h: 0.2, d: 10 });
+		await run(tool, { op: "part", tag: "stair_1", x: 4, y: 0, z: 0, w: 1, h: 3, d: 0.3 });
+		const res = await run(tool, { op: "emit", path: "/tmp/blocked.html" });
+		expect(res.isError).toBe(true);
+		expect(res.text).toContain("stair-blocked");
+	});
+
+	it("rejects a height that contradicts the storeys", async () => {
+		const tool = makeTool();
+		const res = await run(tool, { op: "building", w: 8, d: 12, storeys: 3, height: 3 });
+		expect(res.isError).toBe(true);
+		expect(res.text).toContain("contradicts");
+	});
+
 	it("clears the scratchpad on reset", async () => {
 		const tool = makeTool();
 		await run(tool, { op: "massing", tiers: 3, baseWidth: 100, taper: 0.8, totalHeight: 400 });

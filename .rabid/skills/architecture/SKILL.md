@@ -21,8 +21,8 @@ Do it anyway:
 | 2 | `scene3d` `building` | one call: foundation, slabs, walls, partitions, doors, windows, stair |
 | 3 | `scene3d` `part` with `mount` | furniture and fittings only, attached to a parent so nothing floats |
 | 4 | `scene3d` `validate` | catches the contradictions: unparented parts, geometry below grade, a slab that hides the interior, a camera inside a wall |
-| 5 | fix, re-`validate` | one problem code at a time |
-| 6 | `scene3d` `emit` | writes the self-contained page; the emitter owns camera, ground and lighting |
+| 5 | fix, re-`validate` | one problem code at a time. `emit` runs the same checks and refuses a blocked stair or a degenerate part |
+| 6 | `scene3d` `emit` | writes the self-contained page; the emitter owns camera, ground and lighting and reports the validation result |
 
 For a human figure use `scene3d` `figure` and `skill://anatomy` instead — never fifty hand-placed
 limbs.
@@ -76,6 +76,30 @@ limbs.
 | foundations above grade | 0.15–0.3 m | 6–12 in |
 | egress window | ≥ 0.56 m², 0.51 m min side, sill ≤ 1.12 m | 5.7 ft², 20 in, 44 in |
 
+## Circulation — semantics that require a path
+
+A part is not just a volume; it implies movement. When you place one of these, the consequence
+below is mandatory, not optional:
+
+| semantic | what it implies | how the tool handles it |
+|---|---|---|
+| stair | a **stairwell opening** in the slab above, 2.03 m headroom, 0.91 m clear width, a landing at both ends | `building` cuts the hole. A hand-placed slab must be split; `validate` reports `stair-blocked` if a stair arrives under it |
+| door | 0.76 m clear approach on both sides, nothing in the swing | place furniture outside that zone |
+| corridor | 0.91 m clear for its full run | partitions must leave the gap — check the arithmetic, not the picture |
+| change of level | a stair or a 1:12 ramp, never a bare step | model the flight, cut the slab |
+| opening in an exterior wall | a header/lintel above it, otherwise the wall reads as a hole | add the lintel as a part on that wall |
+| bedroom | an egress window: ≥ 0.56 m², 0.51 m minimum side, sill ≤ 1.12 m | put a window on an exterior wall |
+| kitchen counter | 1.0 m clear in front for the work triangle | keep that strip free |
+
+Rule of thumb: if a volume would stop a person, the model is wrong, not the person.
+
+## Completion contract
+
+The build is not finished when the geometry is right; it is finished when `emit` returns
+`wrote N parts to <path>`. Until that line exists the file does not exist. Never report a path you
+did not receive from a tool — a plausible-sounding "Done. /tmp/name.html" with no `emit` result is
+a hallucination.
+
 ## Composition rules for a 3D model
 
 A house modelled as a closed box renders as a box. Choose one deliberately:
@@ -93,7 +117,8 @@ warning. The emitter frames the camera outside every part, so do not hand-place 
 1. Decide typology, storey count, footprint from the request.
 2. `calculate` the dimension set: storey heights, wall thickness, room grid, stair rise/run, window
    pitch along each facade.
-3. `building` for the shell — one call. Do **not** use `massing` for a house: it builds a tapered
+3. `building` for the shell — one call. Give it `storeys` and `storeyHeight`; do **not** pass a
+   `height` that contradicts them (the tool rejects it). Do **not** use `massing` for a house: it builds a tapered
    tower at tower scale (width 20-600, height 100-5000) and will reject a 10 m footprint.
 4. Attach fittings with `mount`: doors `front` at `at≈0.45`, windows `front` at `at≈0.55`,
    counters `top`, cabinets `bottom`.
@@ -105,6 +130,8 @@ warning. The emitter frames the camera outside every part, so do not hand-place 
 - **Closed box** — ceiling spans the footprint on a cutaway. `validate` → `occluder`.
 - **Float** — a bed, counter or door placed with `y` instead of `mount`. `validate` → `unparented`.
 - **Scale drift** — walls of 0.4 m, doors of 2.4 m. Recompute from the table.
+- **Stair to a ceiling** — the slab above has no opening. `building` cuts it; if you place slabs by
+  hand, split them, and check `validate` for `stair-blocked`.
 - **Stair to nowhere** — always check `rise × count` equals the storey height before placing.
 - **One-material building** — vary floor, wall, roof and glazing; a monochrome mass reads as a
   blockout, not a design.

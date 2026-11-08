@@ -491,7 +491,7 @@ function buildFigure(state: SceneState, params: Scene3DParams): string {
 }
 
 
-/** A house shell from architectural dimensions: slabs, walls, rooms, stair, openings. */
+/** A house shell from architectural dimensions: slabs split around openings, walls, stair. */
 function buildBuilding(state: SceneState, params: Scene3DParams): string {
 	if (state.parts.some(part => part.tag.startsWith("b_"))) {
 		throw new Error("a building already exists; reset first");
@@ -501,18 +501,31 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 	const storeys = Math.trunc(finite(params.storeys, "storeys", 2));
 	const sh = finite(params.storeyHeight, "storeyHeight", 2.8);
 	const t = finite(params.wallThickness, "wallThickness", 0.14);
-	const H = finite(params.height, "height", storeys * sh);
 	if (W < 3 || W > 200) throw new Error("footprint width must be 3-200");
 	if (D < 3 || D > 200) throw new Error("footprint depth must be 3-200");
 	if (storeys < 1 || storeys > 4) throw new Error("storeys must be 1-4");
 	if (sh < 2 || sh > 6) throw new Error("storeyHeight must be 2-6");
 	if (t < 0.08 || t > 0.5) throw new Error("wallThickness must be 0.08-0.5");
-	if (H < 2 || H > storeys * sh * 1.5) throw new Error("height is inconsistent with the storeys");
+	if (params.height !== undefined) {
+		const implied = storeys * sh;
+		const given = finite(params.height, "height", implied);
+		if (Math.abs(given - implied) > Math.max(0.6, implied * 0.15)) {
+			throw new Error(
+				`height ${given} contradicts ${storeys} storeys at ${sh} m (${implied} m). ` +
+					"Omit height and let the storeys decide it.",
+			);
+		}
+	}
 
 	const cutaway = params.cutaway !== false;
 	const stairs = params.stairs !== false;
 	const spacing = finite(params.windowSpacing, "windowSpacing", 2.4);
 	const wallMat = params.material ?? "stone";
+	const SLAB = 0.2;
+	const foundTop = 0.3;
+	const level = (i: number) => foundTop + SLAB + i * sh; // floor surface of storey i
+	const totalH = foundTop + SLAB + storeys * sh;
+
 	const push = (
 		tag: string,
 		x: number,
@@ -524,77 +537,91 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		host?: string,
 		mat = wallMat,
 	) => {
+		if (w <= 0.01 || h <= 0.01 || d <= 0.01) return;
 		state.parts.push({ tag, shape: "box", x, y, z, w, h, d, material: mat, ...(host ? { host } : {}) });
 	};
 
-	const floorHeights = Array.from({ length: storeys }, (_, i) =>
-		i === storeys - 1 ? H - i * sh : sh,
-	);
+	/** Emit a slab as up to four pieces around a rectangular opening. */
+	const slabWithHole = (
+		tag: string,
+		y: number,
+		hole: { x0: number; x1: number; z0: number; z1: number } | undefined,
+		host: string,
+	) => {
+		const x0 = -W / 2;
+		const x1 = W / 2;
+		const z0 = -D / 2;
+		const z1 = D / 2;
+		if (!hole) {
+			push(tag, 0, y, 0, W, SLAB, D, host);
+			return;
+		}
+		const hx0 = Math.max(x0, Math.min(hole.x0, x1));
+		const hx1 = Math.max(x0, Math.min(hole.x1, x1));
+		const hz0 = Math.max(z0, Math.min(hole.z0, z1));
+		const hz1 = Math.max(z0, Math.min(hole.z1, z1));
+		// strip behind the opening, then in front of it, then the two flanks beside it
+		push(`${tag}_a`, 0, y, (z0 + hz0) / 2, W, SLAB, hz0 - z0, host);
+		push(`${tag}_b`, 0, y, (hz1 + z1) / 2, W, SLAB, z1 - hz1, host);
+		push(`${tag}_c`, (x0 + hx0) / 2, y, (hz0 + hz1) / 2, hx0 - x0, SLAB, hz1 - hz0, host);
+		push(`${tag}_d`, (hx1 + x1) / 2, y, (hz0 + hz1) / 2, x1 - hx1, SLAB, hz1 - hz0, host);
+	};
 
-	// foundation
-	push("b_foundation", 0, 0, 0, W + 0.4, 0.3, D + 0.4, undefined, "stone");
-	let y = 0.3;
+	const risers = Math.max(10, Math.round(sh / 0.18));
+	const run = 0.28;
+	const rise = sh / risers;
+	const sx = cutaway ? W / 2 - 1.1 : -W / 2 + 1.1;
+	const zStart = D / 2 - 1.2;
+	const zEnd = zStart - risers * run;
+	const stairHole = stairs
+		? { x0: sx - 0.65, x1: sx + 0.65, z0: Math.min(zStart, zEnd) - 0.3, z1: zStart + 0.3 }
+		: undefined;
 
-	const winH = 1.2;
-	const sill = 0.9;
+	push("b_foundation", 0, 0, 0, W + 0.4, foundTop, D + 0.4, undefined, "stone");
+
 	for (let i = 0; i < storeys; i++) {
-		const h = floorHeights[i]!;
+		const floorY = level(i);
 		const slabTag = `b_slab_${i + 1}`;
-		push(slabTag, 0, y, 0, W, 0.2, D, i === 0 ? "b_foundation" : `b_slab_${i}`, "stone");
-		const base = y + 0.2;
-		const wallH = h - 0.2;
+		// the ground slab is solid; upper slabs carry the stairwell
+		slabWithHole(slabTag, floorY - SLAB, i === 0 ? undefined : stairHole, i === 0 ? "b_foundation" : `b_slab_${i}`);
 
-		// back and left walls always; front and right removed for a cutaway
-		push(`b_wall_n_${i + 1}`, 0, base, -D / 2 + t / 2, W, wallH, t, slabTag);
-		push(`b_wall_w_${i + 1}`, -W / 2 + t / 2, base, 0, t, wallH, D, slabTag);
+		const wallH = sh;
+		push(`b_wall_n_${i + 1}`, 0, floorY, -D / 2 + t / 2, W, wallH, t, slabTag);
+		push(`b_wall_w_${i + 1}`, -W / 2 + t / 2, floorY, 0, t, wallH, D, slabTag);
 		if (!cutaway) {
-			push(`b_wall_s_${i + 1}`, 0, base, D / 2 - t / 2, W, wallH, t, slabTag);
-			push(`b_wall_e_${i + 1}`, W / 2 - t / 2, base, 0, t, wallH, D, slabTag);
+			push(`b_wall_s_${i + 1}`, 0, floorY, D / 2 - t / 2, W, wallH, t, slabTag);
+			push(`b_wall_e_${i + 1}`, W / 2 - t / 2, floorY, 0, t, wallH, D, slabTag);
 		}
 
-		// interior partitions: one cross wall each way, inset
-		push(`b_part_x_${i + 1}`, 0, base, 0, W * 0.6, wallH, t * 0.8, slabTag);
-		push(`b_part_z_${i + 1}`, W * 0.18, base, 0, t * 0.8, wallH, D * 0.7, slabTag);
+		// interior partitions, kept clear of the stairwell
+		const partX = cutaway ? -W * 0.18 : W * 0.18;
+		push(`b_part_x_${i + 1}`, partX, floorY, 0, W * 0.55, wallH, t * 0.8, slabTag);
+		push(`b_part_z_${i + 1}`, -W * 0.22, floorY, 0, t * 0.8, wallH, D * 0.6, slabTag);
 
-		// windows on the back wall, integer count from the spacing
 		const count = Math.max(1, Math.round(W / spacing));
 		const pitch = W / count;
 		for (let k = 0; k < count; k++) {
-			const cx = -W / 2 + pitch * (k + 0.5);
 			push(
 				`b_win_${i + 1}_${k + 1}`,
-				cx,
-				base + sill,
+				-W / 2 + pitch * (k + 0.5),
+				floorY + 0.9,
 				-D / 2 + t / 2,
 				Math.min(pitch * 0.45, 1.4),
-				winH,
+				1.2,
 				t * 0.4,
 				`b_wall_n_${i + 1}`,
 				"glass",
 			);
 		}
+		push(`b_door_${i + 1}`, -W * 0.22, floorY, 0, t * 0.9, 2.03, 0.81, `b_part_z_${i + 1}`, "accent");
 
-		// doorway in the interior cross wall
-		push(`b_door_${i + 1}`, W * 0.18, base, 0, t * 0.9, 2.03, 0.81, `b_part_z_${i + 1}`, "accent");
-
-		// ceiling for the storey below the next slab (omitted in a cutaway)
-		if (!cutaway) {
-			push(`b_ceil_${i + 1}`, 0, y + h - 0.02, 0, W, 0.04, D, slabTag, "stone");
-		}
-		y += h;
-
-		// stair up to the next storey
 		if (stairs && i < storeys - 1) {
-			const risers = Math.max(10, Math.round(sh / 0.18));
-			const run = 0.28;
-			const rise = sh / risers;
-			const sx = cutaway ? W / 2 - 1.1 : -W / 2 + 1.1;
 			for (let r = 1; r <= risers; r++) {
 				push(
 					`b_stair_${i + 1}_${r}`,
 					sx,
-					base + (r - 1) * rise,
-					D / 2 - 1.2 - r * run,
+					floorY + (r - 1) * rise,
+					zStart - r * run,
 					1.0,
 					rise,
 					0.26,
@@ -605,21 +632,22 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		}
 	}
 
-	// roof: a slab normally, a parapet in a cutaway so the top storey stays visible
+	const topTag = `b_slab_${storeys}`;
 	if (cutaway) {
-		push("b_parapet_n", 0, H, -D / 2, W + 0.3, 0.45, 0.3, `b_slab_${storeys}`, "stone");
-		push("b_parapet_s", 0, H, D / 2, W + 0.3, 0.45, 0.3, `b_slab_${storeys}`, "stone");
-		push("b_parapet_w", -W / 2, H, 0, 0.3, 0.45, D + 0.3, `b_slab_${storeys}`, "stone");
+		push("b_parapet_n", 0, level(storeys), -D / 2, W + 0.3, 0.45, 0.3, topTag, "stone");
+		push("b_parapet_s", 0, level(storeys), D / 2, W + 0.3, 0.45, 0.3, topTag, "stone");
+		push("b_parapet_w", -W / 2, level(storeys), 0, 0.3, 0.45, D + 0.3, topTag, "stone");
 	} else {
-		push("b_roof", 0, H, 0, W + 0.6, 0.25, D + 0.6, `b_slab_${storeys}`, "stone");
+		push("b_roof", 0, level(storeys), 0, W + 0.6, 0.25, D + 0.6, topTag, "stone");
 	}
 
 	const made = state.parts.filter(part => part.tag.startsWith("b_"));
+	const stairNote = stairs ? `${risers} risers at ${rise.toFixed(3)} m, stairwell cut in upper slabs` : "no stair";
 	return [
-		`building: ${made.length} parts, ${W} x ${D} x ${H}, ${storeys} storey(s), ` +
-			`cutaway=${cutaway}, stairs=${stairs}`,
-		`walls ${t} thick, windows at ${sill}-${sill + winH} on the -Z facade, ` +
-			`${Math.max(1, Math.round(W / spacing))} per storey`,
+		`building: ${made.length} parts, ${W} x ${D}, ${storeys} storey(s), ${totalH.toFixed(2)} m tall, ` +
+			`cutaway=${cutaway}`,
+		`walls ${t} thick, floor levels ${Array.from({ length: storeys }, (_, i) => level(i).toFixed(2)).join(", ")}, ` +
+			stairNote,
 	].join("\n");
 }
 
@@ -696,7 +724,14 @@ function unparentedParts(parts: readonly Scene3DPart[]): string[] {
 }
 
 export interface SceneProblem {
-	readonly code: "unparented" | "degenerate" | "occluder" | "below-ground" | "no-ground" | "camera-inside";
+	readonly code:
+		| "unparented"
+		| "degenerate"
+		| "occluder"
+		| "below-ground"
+		| "no-ground"
+		| "camera-inside"
+		| "stair-blocked";
 	readonly parts: readonly string[];
 	readonly message: string;
 }
@@ -782,6 +817,21 @@ function validateScene(parts: readonly Scene3DPart[]): SceneProblem[] {
 				parts: tags(occluders),
 				message: "spans the whole footprint near the top and will hide the interior; omit it for a cutaway view",
 			});
+		}
+
+		// a stair that arrives under a solid slab is a path to nowhere
+		const stair = parts.filter(part => part.tag.includes("stair"));
+		if (stair.length > 0) {
+			const top = stair.reduce((a, b) => (a.y + a.h >= b.y + b.h ? a : b));
+			const landing: [number, number, number] = [top.x, top.y + top.h + 0.05, top.z];
+			const blocked = parts.filter(part => part !== top && contains(part, landing, 0.0));
+			if (blocked.length > 0) {
+				problems.push({
+					code: "stair-blocked",
+					parts: tags(blocked),
+					message: `the stair arrives under ${blocked.map(p => p.tag).join(", ")}; cut a stairwell opening in that slab`,
+				});
+			}
 		}
 
 		const eye = defaultEye(parts);
@@ -1053,6 +1103,16 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 					break;
 				case "emit": {
 					if (state.parts.length === 0) throw new Error("nothing to emit; build a scene first");
+					const problems = validateScene(state.parts);
+					const blocker = problems.find(
+						problem => problem.code === "stair-blocked" || problem.code === "degenerate",
+					);
+					if (blocker) {
+						throw new Error(
+							`refusing to emit — ${blocker.code}: ${blocker.message}` +
+								(blocker.parts.length > 0 ? ` (${blocker.parts.join(", ")})` : ""),
+						);
+					}
 					const loose = unparentedParts(state.parts);
 					if (loose.length > 0) {
 						throw new Error(
@@ -1063,7 +1123,14 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 					}
 					const path = params.path?.trim() || "scene3d.html";
 					await Bun.write(path, html(state));
-					text = `scene3d: wrote ${state.parts.length} parts to ${path}`;
+					text =
+						`scene3d: wrote ${state.parts.length} parts to ${path}` +
+						(problems.length > 0
+							? `\nvalidate: ${problems.length} warning(s)\n` +
+								problems
+									.map(problem => `  ${problem.code}: ${problem.message}`)
+									.join("\n")
+							: "\nvalidate: no structural problems");
 					return {
 						content: [{ type: "text", text }],
 						details: { parts: state.parts, path },
@@ -1071,6 +1138,9 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 				}
 			}
 			if (state.parts.length > MAX_PARTS) throw new Error(`scene exceeds ${MAX_PARTS} parts`);
+			if (params.op !== "view" && params.op !== "validate") {
+				text = `${text}\nnext: call scene3d op="emit" with a path — the scene is not written until emit returns it`;
+			}
 			return { content: [{ type: "text", text }], details: { parts: state.parts } };
 		} catch (error) {
 			return {

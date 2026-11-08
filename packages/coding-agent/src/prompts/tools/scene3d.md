@@ -42,6 +42,10 @@ nose. A limb attached with a side mount hangs beside the host instead of growing
 
 Every part above `y = 0` must be attached with `on`, or `emit` refuses the scene.
 
+**Completion contract.** A scene does not exist until `emit` returns
+`wrote N parts to <path>`. Never tell the user a file was written unless a tool returned that
+line, and never report a path you produced yourself.
+
 `emit` refuses a scene with **floating parts**: anything above `y = 0` must sit exactly on another
 part's top face with overlapping footprints. `view` prints the scratchpad; `reset` clears it.
 
