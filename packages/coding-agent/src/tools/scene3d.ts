@@ -24,7 +24,9 @@ const MIN_TIERS = 3;
 const MAX_CELLS = 600;
 const MAX_PARTS = 240;
 
-const Op = type('"massing" | "windows" | "cornice" | "door" | "mast" | "figure" | "part" | "view" | "reset" | "emit"');
+const Op = type(
+	'"massing" | "windows" | "cornice" | "door" | "mast" | "building" | "figure" | "part" | "view" | "validate" | "reset" | "emit"',
+);
 const Build = type('"slim" | "regular" | "heavy"');
 const Shape = type('"box" | "sphere" | "capsule" | "cone" | "frustum"');
 const Material = type('"stone" | "glass" | "metal" | "window" | "accent"');
@@ -32,6 +34,12 @@ const Material = type('"stone" | "glass" | "metal" | "window" | "accent"');
 const scene3dSchema = type({
 	op: Op,
 	"build?": Build.describe("figure: limb and torso thickness"),
+	"storeys?": type("number").describe("building: number of storeys, 1-4"),
+	"storeyHeight?": type("number").describe("building: floor-to-floor, default 2.8"),
+	"wallThickness?": type("number").describe("building: wall thickness, default 0.14"),
+	"cutaway?": type("boolean").describe("building: remove the front and right walls and the ceilings"),
+	"stairs?": type("boolean").describe("building: emit a stair between storeys (default true)"),
+	"windowSpacing?": type("number").describe("building: target distance between window centres, default 2.4"),
 	"fingers?": type("boolean").describe("figure: emit phalanges (default true)"),
 	"face?": type("boolean").describe("figure: emit eyes, nose and ears (default true)"),
 	"tiers?": type("number").describe(`stacked tiers, ${MIN_TIERS}-${MAX_TIERS}`),
@@ -56,9 +64,9 @@ const scene3dSchema = type({
 	"x?": type("number").describe("part centre x"),
 	"y?": type("number").describe("part bottom-face height"),
 	"z?": type("number").describe("part centre z"),
-	"w?": type("number").describe("part width (diameter for round shapes)"),
+	"w?": type("number").describe("part width (diameter for round shapes); building: footprint width"),
 	"h?": type("number").describe("part height"),
-	"d?": type("number").describe("part depth (girth for capsule/cone)"),
+	"d?": type("number").describe("part depth (girth for capsule/cone); building: footprint depth"),
 	"path?": type("string").describe("where to write the html on emit (default scene3d.html)"),
 });
 
@@ -482,6 +490,139 @@ function buildFigure(state: SceneState, params: Scene3DParams): string {
 	].join("\n");
 }
 
+
+/** A house shell from architectural dimensions: slabs, walls, rooms, stair, openings. */
+function buildBuilding(state: SceneState, params: Scene3DParams): string {
+	if (state.parts.some(part => part.tag.startsWith("b_"))) {
+		throw new Error("a building already exists; reset first");
+	}
+	const W = finite(params.w, "w", 10);
+	const D = finite(params.d, "d", 8);
+	const storeys = Math.trunc(finite(params.storeys, "storeys", 2));
+	const sh = finite(params.storeyHeight, "storeyHeight", 2.8);
+	const t = finite(params.wallThickness, "wallThickness", 0.14);
+	const H = finite(params.height, "height", storeys * sh);
+	if (W < 3 || W > 200) throw new Error("footprint width must be 3-200");
+	if (D < 3 || D > 200) throw new Error("footprint depth must be 3-200");
+	if (storeys < 1 || storeys > 4) throw new Error("storeys must be 1-4");
+	if (sh < 2 || sh > 6) throw new Error("storeyHeight must be 2-6");
+	if (t < 0.08 || t > 0.5) throw new Error("wallThickness must be 0.08-0.5");
+	if (H < 2 || H > storeys * sh * 1.5) throw new Error("height is inconsistent with the storeys");
+
+	const cutaway = params.cutaway !== false;
+	const stairs = params.stairs !== false;
+	const spacing = finite(params.windowSpacing, "windowSpacing", 2.4);
+	const wallMat = params.material ?? "stone";
+	const push = (
+		tag: string,
+		x: number,
+		y: number,
+		z: number,
+		w: number,
+		h: number,
+		d: number,
+		host?: string,
+		mat = wallMat,
+	) => {
+		state.parts.push({ tag, shape: "box", x, y, z, w, h, d, material: mat, ...(host ? { host } : {}) });
+	};
+
+	const floorHeights = Array.from({ length: storeys }, (_, i) =>
+		i === storeys - 1 ? H - i * sh : sh,
+	);
+
+	// foundation
+	push("b_foundation", 0, 0, 0, W + 0.4, 0.3, D + 0.4, undefined, "stone");
+	let y = 0.3;
+
+	const winH = 1.2;
+	const sill = 0.9;
+	for (let i = 0; i < storeys; i++) {
+		const h = floorHeights[i]!;
+		const slabTag = `b_slab_${i + 1}`;
+		push(slabTag, 0, y, 0, W, 0.2, D, i === 0 ? "b_foundation" : `b_slab_${i}`, "stone");
+		const base = y + 0.2;
+		const wallH = h - 0.2;
+
+		// back and left walls always; front and right removed for a cutaway
+		push(`b_wall_n_${i + 1}`, 0, base, -D / 2 + t / 2, W, wallH, t, slabTag);
+		push(`b_wall_w_${i + 1}`, -W / 2 + t / 2, base, 0, t, wallH, D, slabTag);
+		if (!cutaway) {
+			push(`b_wall_s_${i + 1}`, 0, base, D / 2 - t / 2, W, wallH, t, slabTag);
+			push(`b_wall_e_${i + 1}`, W / 2 - t / 2, base, 0, t, wallH, D, slabTag);
+		}
+
+		// interior partitions: one cross wall each way, inset
+		push(`b_part_x_${i + 1}`, 0, base, 0, W * 0.6, wallH, t * 0.8, slabTag);
+		push(`b_part_z_${i + 1}`, W * 0.18, base, 0, t * 0.8, wallH, D * 0.7, slabTag);
+
+		// windows on the back wall, integer count from the spacing
+		const count = Math.max(1, Math.round(W / spacing));
+		const pitch = W / count;
+		for (let k = 0; k < count; k++) {
+			const cx = -W / 2 + pitch * (k + 0.5);
+			push(
+				`b_win_${i + 1}_${k + 1}`,
+				cx,
+				base + sill,
+				-D / 2 + t / 2,
+				Math.min(pitch * 0.45, 1.4),
+				winH,
+				t * 0.4,
+				`b_wall_n_${i + 1}`,
+				"glass",
+			);
+		}
+
+		// doorway in the interior cross wall
+		push(`b_door_${i + 1}`, W * 0.18, base, 0, t * 0.9, 2.03, 0.81, `b_part_z_${i + 1}`, "accent");
+
+		// ceiling for the storey below the next slab (omitted in a cutaway)
+		if (!cutaway) {
+			push(`b_ceil_${i + 1}`, 0, y + h - 0.02, 0, W, 0.04, D, slabTag, "stone");
+		}
+		y += h;
+
+		// stair up to the next storey
+		if (stairs && i < storeys - 1) {
+			const risers = Math.max(10, Math.round(sh / 0.18));
+			const run = 0.28;
+			const rise = sh / risers;
+			const sx = cutaway ? W / 2 - 1.1 : -W / 2 + 1.1;
+			for (let r = 1; r <= risers; r++) {
+				push(
+					`b_stair_${i + 1}_${r}`,
+					sx,
+					base + (r - 1) * rise,
+					D / 2 - 1.2 - r * run,
+					1.0,
+					rise,
+					0.26,
+					r === 1 ? slabTag : `b_stair_${i + 1}_${r - 1}`,
+					"accent",
+				);
+			}
+		}
+	}
+
+	// roof: a slab normally, a parapet in a cutaway so the top storey stays visible
+	if (cutaway) {
+		push("b_parapet_n", 0, H, -D / 2, W + 0.3, 0.45, 0.3, `b_slab_${storeys}`, "stone");
+		push("b_parapet_s", 0, H, D / 2, W + 0.3, 0.45, 0.3, `b_slab_${storeys}`, "stone");
+		push("b_parapet_w", -W / 2, H, 0, 0.3, 0.45, D + 0.3, `b_slab_${storeys}`, "stone");
+	} else {
+		push("b_roof", 0, H, 0, W + 0.6, 0.25, D + 0.6, `b_slab_${storeys}`, "stone");
+	}
+
+	const made = state.parts.filter(part => part.tag.startsWith("b_"));
+	return [
+		`building: ${made.length} parts, ${W} x ${D} x ${H}, ${storeys} storey(s), ` +
+			`cutaway=${cutaway}, stairs=${stairs}`,
+		`walls ${t} thick, windows at ${sill}-${sill + winH} on the -Z facade, ` +
+			`${Math.max(1, Math.round(W / spacing))} per storey`,
+	].join("\n");
+}
+
 function addPart(state: SceneState, params: Scene3DParams): string {
 	const tag = params.tag?.trim();
 	if (!tag) throw new Error("tag is required for op=part");
@@ -554,6 +695,146 @@ function unparentedParts(parts: readonly Scene3DPart[]): string[] {
 	return parts.filter(part => part.host === undefined && part.y > 1e-3).map(part => part.tag);
 }
 
+export interface SceneProblem {
+	readonly code: "unparented" | "degenerate" | "occluder" | "below-ground" | "no-ground" | "camera-inside";
+	readonly parts: readonly string[];
+	readonly message: string;
+}
+
+function boxOf(part: Scene3DPart) {
+	return {
+		x0: part.x - part.w / 2,
+		x1: part.x + part.w / 2,
+		y0: part.y,
+		y1: part.y + part.h,
+		z0: part.z - part.d / 2,
+		z1: part.z + part.d / 2,
+	};
+}
+
+function contains(part: Scene3DPart, point: [number, number, number], pad = 0.02): boolean {
+	const b = boxOf(part);
+	return (
+		point[0] > b.x0 + pad &&
+		point[0] < b.x1 - pad &&
+		point[1] > b.y0 + pad &&
+		point[1] < b.y1 - pad &&
+		point[2] > b.z0 + pad &&
+		point[2] < b.z1 - pad
+	);
+}
+
+/** Deterministic coherence checks. Nothing here judges taste — only structural contradictions. */
+function validateScene(parts: readonly Scene3DPart[]): SceneProblem[] {
+	const problems: SceneProblem[] = [];
+	const tags = (list: readonly Scene3DPart[]) => list.map(part => part.tag);
+
+	const degenerate = parts.filter(part => part.w <= 0 || part.h <= 0 || part.d <= 0);
+	if (degenerate.length > 0) {
+		problems.push({
+			code: "degenerate",
+			parts: tags(degenerate),
+			message: "zero or negative dimension",
+		});
+	}
+
+	const unparented = unparentedParts(parts);
+	if (unparented.length > 0) {
+		problems.push({
+			code: "unparented",
+			parts: unparented,
+			message: "above y=0 but attached to nothing",
+		});
+	}
+
+	if (parts.length > 0) {
+		const lowest = Math.min(...parts.map(part => part.y));
+		if (lowest > 1e-3) {
+			problems.push({ code: "no-ground", parts: [], message: "nothing sits on y = 0" });
+		}
+		const below = parts.filter(part => part.y < -1e-3);
+		if (below.length > 0) {
+			problems.push({
+				code: "below-ground",
+				parts: tags(below),
+				message: "geometry extends below the ground plane",
+			});
+		}
+
+		// A slab that covers the whole footprint near the top hides the interior from any
+		// outside camera — the cutaway/roof contradiction.
+		const maxX = Math.max(...parts.map(part => boxOf(part).x1));
+		const minX = Math.min(...parts.map(part => boxOf(part).x0));
+		const maxZ = Math.max(...parts.map(part => boxOf(part).z1));
+		const minZ = Math.min(...parts.map(part => boxOf(part).z0));
+		const top = Math.max(...parts.map(part => part.y + part.h));
+		const spanX = maxX - minX;
+		const spanZ = maxZ - minZ;
+		const occluders = parts.filter(part => {
+			const b = boxOf(part);
+			const coversX = b.x1 - b.x0 >= spanX * 0.9;
+			const coversZ = b.z1 - b.z0 >= spanZ * 0.9;
+			return coversX && coversZ && part.y > (top - part.h) * 0.6 && part.h <= Math.max(spanX, spanZ) * 0.2;
+		});
+		if (occluders.length > 0) {
+			problems.push({
+				code: "occluder",
+				parts: tags(occluders),
+				message: "spans the whole footprint near the top and will hide the interior; omit it for a cutaway view",
+			});
+		}
+
+		const eye = defaultEye(parts);
+		const inside = parts.filter(part => contains(part, eye));
+		if (inside.length > 0) {
+			problems.push({
+				code: "camera-inside",
+				parts: tags(inside),
+				message: "the default camera eye is inside this part",
+			});
+		}
+	}
+
+	return problems;
+}
+
+/** Default eye before pushing it out of any solid. */
+function defaultEye(parts: readonly Scene3DPart[]): [number, number, number] {
+	const minX = Math.min(...parts.map(part => boxOf(part).x0));
+	const maxX = Math.max(...parts.map(part => boxOf(part).x1));
+	const minY = Math.min(...parts.map(part => part.y));
+	const maxY = Math.max(...parts.map(part => part.y + part.h));
+	const minZ = Math.min(...parts.map(part => boxOf(part).z0));
+	const maxZ = Math.max(...parts.map(part => boxOf(part).z1));
+	const cx = (minX + maxX) / 2;
+	const cy = (minY + maxY) / 2;
+	const cz = (minZ + maxZ) / 2;
+	const r = Math.max(maxX - minX, maxY - minY, maxZ - minZ) || 1;
+	return [cx + r * 1.6, cy + r * 0.8, cz + r * 2.0];
+}
+
+/** Camera position guaranteed outside every part, marching away from the centre when needed. */
+function frameCamera(parts: readonly Scene3DPart[]): [number, number, number] {
+	let eye = defaultEye(parts);
+	const minX = Math.min(...parts.map(part => boxOf(part).x0));
+	const maxX = Math.max(...parts.map(part => boxOf(part).x1));
+	const minY = Math.min(...parts.map(part => part.y));
+	const maxY = Math.max(...parts.map(part => part.y + part.h));
+	const minZ = Math.min(...parts.map(part => boxOf(part).z0));
+	const maxZ = Math.max(...parts.map(part => boxOf(part).z1));
+	const centre: [number, number, number] = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
+	const r = Math.max(maxX - minX, maxY - minY, maxZ - minZ) || 1;
+	for (let step = 0; step < 40; step++) {
+		if (!parts.some(part => contains(part, eye))) return eye;
+		eye = [
+			eye[0] + (eye[0] - centre[0]) * 0.15 + r * 0.05,
+			eye[1] + (eye[1] - centre[1]) * 0.15,
+			eye[2] + (eye[2] - centre[2]) * 0.15 + r * 0.05,
+		];
+	}
+	return eye;
+}
+
 function summarise(state: SceneState): string {
 	if (state.parts.length === 0) return "scene3d: the scratchpad is empty";
 	const lines = state.parts.map(part => {
@@ -567,6 +848,7 @@ function summarise(state: SceneState): string {
 }
 
 function html(state: SceneState): string {
+	const eye = state.parts.length > 0 ? frameCamera(state.parts) : [0, 0, 0];
 	const geometry: string[] = [];
 	for (const part of state.parts) {
 		const material =
@@ -690,8 +972,8 @@ key.shadow.camera.left = -r * 1.3; key.shadow.camera.right = r * 1.3;
 key.shadow.camera.top = r * 1.3; key.shadow.camera.bottom = -r * 0.4;
 key.shadow.camera.updateProjectionMatrix();
 ground.position.y = bbox.min.y - 0.01;
-const dist = r * 1.75;
-camera.position.set(c.x + dist * 0.62, c.y + dist * 0.30, c.z + dist * 0.78);
+// eye computed in TS: guaranteed outside every part, so a large box cannot swallow the camera
+camera.position.set(${eye[0].toFixed(3)}, ${eye[1].toFixed(3)}, ${eye[2].toFixed(3)});
 camera.lookAt(c.x, c.y + s.y * 0.03, c.z);
 renderer.render(scene, camera);
 </script></body></html>
@@ -737,6 +1019,9 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 				case "mast":
 					text = addMast(state, params);
 					break;
+				case "building":
+					text = buildBuilding(state, params);
+					break;
 				case "figure":
 					text = buildFigure(state, params);
 					break;
@@ -746,6 +1031,22 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 				case "view":
 					text = summarise(state);
 					break;
+				case "validate": {
+					const problems = validateScene(state.parts);
+					if (problems.length === 0) {
+						text = `scene3d: ${state.parts.length} parts, no structural problems`;
+						break;
+					}
+					text = [
+						`scene3d: ${problems.length} problem${problems.length === 1 ? "" : "s"}`,
+						...problems.map(
+							problem =>
+								`  ${problem.code}: ${problem.message}` +
+								(problem.parts.length > 0 ? ` (${problem.parts.join(", ")})` : ""),
+						),
+					].join("\n");
+					break;
+				}
 				case "reset":
 					state.parts = [];
 					text = "scene3d: scratchpad cleared";

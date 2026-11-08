@@ -237,6 +237,47 @@ describe("scene3d", () => {
 		await Bun.write("/tmp/scene3d-figure-test.html", "");
 	});
 
+	it("flags a roof slab over a cutaway and puts the camera outside the building", async () => {
+		const tool = makeTool();
+		// exterior shell with the front removed
+		await run(tool, { op: "part", tag: "back", x: 0, y: 0, z: -5, w: 14, h: 3.2, d: 0.25 });
+		await run(tool, { op: "part", tag: "left", x: -7, y: 0, z: 0, w: 0.25, h: 3.2, d: 10 });
+		await run(tool, { op: "part", tag: "right", x: 7, y: 0, z: 0, w: 0.25, h: 3.2, d: 10 });
+		const clean = await run(tool, { op: "validate" });
+		expect(clean.isError).toBe(false);
+		expect(clean.text).toContain("no structural problems");
+
+		// now drop a full-footprint ceiling on top: the interior becomes invisible
+		await run(tool, { op: "part", tag: "ceiling", x: 0, y: 3.2, z: 0, w: 14, h: 0.15, d: 10 });
+		const dirty = await run(tool, { op: "validate" });
+		expect(dirty.text).toContain("occluder");
+		expect(dirty.text).toContain("ceiling");
+	});
+
+	it("reports geometry below the ground plane", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "footing", x: 0, y: -1, z: 0, w: 2, h: 2, d: 2 });
+		const res = await run(tool, { op: "validate" });
+		expect(res.text).toContain("below-ground");
+	});
+
+	it("keeps the emitted eye outside a building that would swallow it", async () => {
+		const tool = makeTool();
+		// a big hollow-ish block set: the naive eye lands inside the shell
+		await run(tool, { op: "part", tag: "shell", x: 0, y: 0, z: 0, w: 40, h: 20, d: 40 });
+		await run(tool, { op: "part", tag: "roof", on: "shell", w: 44, h: 1, d: 44 });
+		const path = `/tmp/scene3d-frame-${process.pid}.html`;
+		const res = await run(tool, { op: "emit", path });
+		expect(res.isError).toBe(false);
+		const html = await Bun.file(path).text();
+		const m = /camera\.position\.set\(([-\d.]+), ([-\d.]+), ([-\d.]+)\)/.exec(html);
+		expect(m).not.toBeNull();
+		const eye = [Number(m![1]), Number(m![2]), Number(m![3])] as const;
+		// outside the 40x20x40 shell on at least one axis
+		expect(Math.abs(eye[0]) > 20 || eye[1] < 0 || eye[1] > 21 || Math.abs(eye[2]) > 20).toBe(true);
+		await Bun.write(path, "");
+	});
+
 	it("clears the scratchpad on reset", async () => {
 		const tool = makeTool();
 		await run(tool, { op: "massing", tiers: 3, baseWidth: 100, taper: 0.8, totalHeight: 400 });

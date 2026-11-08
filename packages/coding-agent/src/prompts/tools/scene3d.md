@@ -7,6 +7,12 @@ Sequence:
 3. `cornice`, `door`, `mast` — each takes `on: "<tag>"` and sizes itself from that part.
 4. `emit` writes a self-contained HTML file (default `scene3d.html`) that renders the scene with Three.js.
 
+`building` builds a house shell in one call: foundation, per-storey slabs, exterior walls,
+interior partitions, doors, windows and a stair, from `w`, `d`, `height`, `storeys`,
+`storeyHeight`, `wallThickness`. `cutaway` removes the front and right walls and swaps the roof
+for a parapet so the interior is visible. Use it for any house or small structure instead of
+placing walls by hand.
+
 `figure` builds a whole human body in one call from the 8-head canon — head, neck, shoulders,
 chest, pelvis, arms with elbows, hands with phalanges, legs with knees, feet, and a face. Pass
 `height`, optionally `build` (`slim`/`regular`/`heavy`), `fingers`, `face`. Use it instead of
