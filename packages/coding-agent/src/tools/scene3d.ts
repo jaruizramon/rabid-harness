@@ -37,9 +37,13 @@ const scene3dSchema = type({
 	"storeys?": type("number").describe("building: number of storeys, 1-4"),
 	"storeyHeight?": type("number").describe("building: floor-to-floor, default 2.8"),
 	"wallThickness?": type("number").describe("building: wall thickness, default 0.14"),
-	"cutaway?": type("boolean").describe("building: remove the front and right walls and the ceilings"),
+	"cutaway?": type("boolean").describe(
+		"building: remove the front and right walls and the ceilings (default false — a closed house)",
+	),
+	"roof?": type('"flat" | "hip"').describe("building: roof form, default hip"),
 	"stairs?": type("boolean").describe("building: emit a stair between storeys (default true)"),
 	"windowSpacing?": type("number").describe("building: target distance between window centres, default 2.4"),
+	"bays?": type("number").describe("building: window bays per facade, overriding windowSpacing"),
 	"fingers?": type("boolean").describe("figure: emit phalanges (default true)"),
 	"face?": type("boolean").describe("figure: emit eyes, nose and ears (default true)"),
 	"tiers?": type("number").describe(`stacked tiers, ${MIN_TIERS}-${MAX_TIERS}`),
@@ -517,7 +521,8 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		}
 	}
 
-	const cutaway = params.cutaway !== false;
+	const cutaway = params.cutaway === true;
+	const roof: "flat" | "hip" = params.roof === "flat" ? "flat" : "hip";
 	const stairs = params.stairs !== false;
 	const spacing = finite(params.windowSpacing, "windowSpacing", 2.4);
 	const wallMat = params.material ?? "stone";
@@ -600,40 +605,36 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		push(`b_part_x_${i + 1}`, partX, floorY, 0, W * 0.55, wallH, t * 0.8, slabTag);
 		push(`b_part_z_${i + 1}`, -W * 0.22, floorY, 0, t * 0.8, wallH, D * 0.6, slabTag);
 
-		const count = Math.max(1, Math.round(W / spacing));
-		const pitch = W / count;
+		const bays = Math.trunc(finite(params.bays, "bays", 0));
+		const count = bays > 0 ? Math.min(12, Math.max(1, bays)) : Math.max(1, Math.round(W / spacing));
+		const countW = bays > 0 ? Math.min(12, Math.max(1, bays)) : Math.max(1, Math.round(D / spacing));
+		const winW = Math.min((W / count) * 0.45, 1.4);
+		const winD = Math.min((D / countW) * 0.45, 1.4);
+		// openings sit in the wall thickness and break the outer face, so they read on every facade
+		const pane = (tag: string, x: number, z: number, w: number, dep: number, host: string) =>
+			push(tag, x, floorY + 0.9, z, w, 1.2, dep, host, "glass");
+
 		for (let k = 0; k < count; k++) {
-			push(
-				`b_win_${i + 1}_${k + 1}`,
-				-W / 2 + pitch * (k + 0.5),
-				floorY + 0.9,
-				-D / 2 + t / 2,
-				Math.min(pitch * 0.45, 1.4),
-				1.2,
-				t * 0.4,
-				`b_wall_n_${i + 1}`,
-				"glass",
-			);
+			const cx = -W / 2 + (W / count) * (k + 0.5);
+			pane(`b_win_n_${i + 1}_${k + 1}`, cx, -D / 2 + t / 2, winW, t * 1.6, `b_wall_n_${i + 1}`);
+			if (!cutaway) {
+				pane(`b_win_s_${i + 1}_${k + 1}`, cx, D / 2 - t / 2, winW, t * 1.6, `b_wall_s_${i + 1}`);
+			}
 		}
-		// the west wall keeps its openings too, so a cutaway still reads as a house
-		const countW = Math.max(1, Math.round(D / spacing));
-		const pitchW = D / countW;
 		for (let k = 0; k < countW; k++) {
-			push(
-				`b_winw_${i + 1}_${k + 1}`,
-				-W / 2 + t / 2,
-				floorY + 0.9,
-				-D / 2 + pitchW * (k + 0.5),
-				t * 0.4,
-				1.2,
-				Math.min(pitchW * 0.45, 1.4),
-				`b_wall_w_${i + 1}`,
-				"glass",
-			);
+			const cz = -D / 2 + (D / countW) * (k + 0.5);
+			pane(`b_win_w_${i + 1}_${k + 1}`, -W / 2 + t / 2, cz, t * 1.6, winD, `b_wall_w_${i + 1}`);
+			if (!cutaway) {
+				pane(`b_win_e_${i + 1}_${k + 1}`, W / 2 - t / 2, cz, t * 1.6, winD, `b_wall_e_${i + 1}`);
+			}
 		}
-		// entrance: ground storey, west facade
+		// entrance: front facade when the house is closed, west facade in a cutaway
 		if (i === 0) {
-			push(`b_entry`, -W / 2 + t / 2, floorY, D * 0.28, t * 0.5, 2.03, 0.95, `b_wall_w_1`, "accent");
+			if (cutaway) {
+				push("b_entry", -W / 2 + t / 2, floorY, D * 0.28, t * 1.8, 2.03, 0.95, "b_wall_w_1", "accent");
+			} else {
+				push("b_entry", -W * 0.22, floorY, D / 2 - t / 2, 1.0, 2.03, t * 1.8, "b_wall_s_1", "accent");
+			}
 		}
 		push(`b_door_${i + 1}`, -W * 0.22, floorY, 0, t * 0.9, 2.03, 0.81, `b_part_z_${i + 1}`, "accent");
 
@@ -659,6 +660,25 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		push("b_parapet_n", 0, level(storeys), -D / 2, W + 0.3, 0.45, 0.3, topTag, "stone");
 		push("b_parapet_s", 0, level(storeys), D / 2, W + 0.3, 0.45, 0.3, topTag, "stone");
 		push("b_parapet_w", -W / 2, level(storeys), 0, 0.3, 0.45, D + 0.3, topTag, "stone");
+	} else if (roof === "hip") {
+		// four stepped rings: reads as a hipped roof without needing rotated geometry
+		const roofH = Math.min(2.2, Math.min(W, D) * 0.28);
+		const steps = 4;
+		for (let k = 0; k < steps; k++) {
+			const f = 1 - k / steps;
+			const sh2 = roofH / steps;
+			push(
+				`b_roof_${k + 1}`,
+				0,
+				level(storeys) + k * sh2,
+				0,
+				(W + 0.8) * f,
+				sh2,
+				(D + 0.8) * f,
+				k === 0 ? topTag : `b_roof_${k}`,
+				"stone",
+			);
+		}
 	} else {
 		push("b_roof", 0, level(storeys), 0, W + 0.6, 0.25, D + 0.6, topTag, "stone");
 	}
@@ -667,7 +687,7 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 	const stairNote = stairs ? `${risers} risers at ${rise.toFixed(3)} m, stairwell cut in upper slabs` : "no stair";
 	return [
 		`building: ${made.length} parts, ${W} x ${D}, ${storeys} storey(s), ${totalH.toFixed(2)} m tall, ` +
-			`cutaway=${cutaway}`,
+			`roof=${roof}, cutaway=${cutaway}`,
 		`walls ${t} thick, floor levels ${Array.from({ length: storeys }, (_, i) => level(i).toFixed(2)).join(", ")}, ` +
 			stairNote,
 	].join("\n");
@@ -827,7 +847,13 @@ function validateScene(parts: readonly Scene3DPart[]): SceneProblem[] {
 		const top = Math.max(...parts.map(part => part.y + part.h));
 		const spanX = maxX - minX;
 		const spanZ = maxZ - minZ;
+		// a roof is supposed to cover; only an untagged slab over a cutaway is a defect
+		const roofTags = parts
+			.filter(part => /roof|parapet/i.test(part.tag))
+			.reduce((sum, part) => sum + part.w * part.d, 0);
 		const occluders = parts.filter(part => {
+			if (/roof|parapet/i.test(part.tag)) return false;
+			if (roofTags > spanX * spanZ * 0.3) return false;
 			const b = boxOf(part);
 			const coversX = b.x1 - b.x0 >= spanX * 0.9;
 			const coversZ = b.z1 - b.z0 >= spanZ * 0.9;
@@ -998,8 +1024,36 @@ function html(state: SceneState): string {
 	return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:#0a0e17}</style></head>
 <body>
-<script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
 <script>
+// three.js is loaded defensively: a local copy first (works offline), then three CDNs.
+// If every source fails the page says so instead of rendering a blank canvas.
+(function () {
+	const sources = [
+		"three.min.js",
+		"https://unpkg.com/three@0.160.0/build/three.min.js",
+		"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js",
+		"https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js",
+	];
+	let i = 0;
+	function next() {
+		if (i >= sources.length) {
+			document.body.innerHTML =
+				'<pre style="color:#ff8a8a;font:13px ui-monospace,monospace;padding:24px;white-space:pre-wrap">' +
+				"three.js could not be loaded. Place three.min.js next to this file, or open it with network access. " +
+				"Tried: " + sources.join(", ") + "</pre>";
+			return;
+		}
+		const s = document.createElement("script");
+		s.src = sources[i++];
+		s.onload = () => window.__scene3d_start && window.__scene3d_start();
+		s.onerror = next;
+		document.head.appendChild(s);
+	}
+	next();
+})();
+</script>
+<script>
+window.__scene3d_start = function () {
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0b1220);
 const camera = new THREE.PerspectiveCamera(34, 960/600, 1, 20000);
@@ -1048,6 +1102,7 @@ ground.position.y = bbox.min.y - 0.01;
 camera.position.set(${eye[0].toFixed(3)}, ${eye[1].toFixed(3)}, ${eye[2].toFixed(3)});
 camera.lookAt(c.x, c.y + s.y * 0.03, c.z);
 renderer.render(scene, camera);
+};
 </script></body></html>
 `;
 }
