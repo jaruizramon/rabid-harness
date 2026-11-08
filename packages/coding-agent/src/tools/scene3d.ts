@@ -568,8 +568,10 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 	};
 
 	const risers = Math.max(10, Math.round(sh / 0.18));
-	const run = 0.28;
 	const rise = sh / risers;
+	// keep the flight inside the footprint: 1.2 m approach at the foot, 1.2 m clear at the head
+	const maxRun = Math.max((D - 2.4) / risers, 0.2);
+	const run = Math.min(0.28, maxRun);
 	const sx = cutaway ? W / 2 - 1.1 : -W / 2 + 1.1;
 	const zStart = D / 2 - 1.2;
 	const zEnd = zStart - risers * run;
@@ -612,6 +614,26 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 				`b_wall_n_${i + 1}`,
 				"glass",
 			);
+		}
+		// the west wall keeps its openings too, so a cutaway still reads as a house
+		const countW = Math.max(1, Math.round(D / spacing));
+		const pitchW = D / countW;
+		for (let k = 0; k < countW; k++) {
+			push(
+				`b_winw_${i + 1}_${k + 1}`,
+				-W / 2 + t / 2,
+				floorY + 0.9,
+				-D / 2 + pitchW * (k + 0.5),
+				t * 0.4,
+				1.2,
+				Math.min(pitchW * 0.45, 1.4),
+				`b_wall_w_${i + 1}`,
+				"glass",
+			);
+		}
+		// entrance: ground storey, west facade
+		if (i === 0) {
+			push(`b_entry`, -W / 2 + t / 2, floorY, D * 0.28, t * 0.5, 2.03, 0.95, `b_wall_w_1`, "accent");
 		}
 		push(`b_door_${i + 1}`, -W * 0.22, floorY, 0, t * 0.9, 2.03, 0.81, `b_part_z_${i + 1}`, "accent");
 

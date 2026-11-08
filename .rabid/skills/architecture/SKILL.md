@@ -10,25 +10,26 @@ You already know what a house looks like. What you do not reliably know is **dim
 you cannot be trusted to keep sixty coordinates consistent. So: take the shape from your prior,
 take every number from the tables below, and let the tools own the geometry.
 
-## Tool routing — do this without being asked
+## What the tool already guarantees
 
-The user will say "build a two-storey house". They will not say "use scene3d and calculate".
-Do it anyway:
+Do not re-derive any of this, and do not put it in your prompt to the user:
 
-| step | tool | why |
-|---|---|---|
-| 1 | `calculate` | only numbers the tool does not derive itself: room counts, wall runs, a door offset. `building` already owns storey heights, stair rise/run and window pitch. |
-| 2 | `scene3d` `building` | one call: foundation, slabs, walls, partitions, doors, windows, stair |
-| 3 | `scene3d` `part` with `mount` | furniture and fittings only, attached to a parent so nothing floats |
-| 4 | `scene3d` `validate` | catches the contradictions: unparented parts, geometry below grade, a slab that hides the interior, a camera inside a wall |
-| 5 | fix, re-`validate` | one problem code at a time. `emit` runs the same checks and refuses a blocked stair or a degenerate part |
-| 6 | `scene3d` `emit` | writes the self-contained page; the emitter owns camera, ground and lighting and reports the validation result |
+- floor levels from `storeys × storeyHeight`; a contradicting `height` is rejected
+- stair rise, run (auto-fitted to the footprint) and the stairwell cut in every upper slab
+- wall thickness, window sill and head, window pitch from `windowSpacing`
+- camera framing outside the geometry, ground plane at the lowest part
+- `validate` on every `emit`: unparented parts, geometry below grade, an occluder that hides the
+  interior, a camera inside a solid, a stair arriving under a solid
 
-For a human figure use `scene3d` `figure` and `skill://anatomy` instead — never fifty hand-placed
-limbs.
+## What you decide
 
-**Do not hand-write a coordinate you have not computed.** If you find yourself typing
-`w: 3.25`, that number should have come from `calculate`.
+| decision | how |
+|---|---|
+| typology | the table below — it sets storeys, footprint and roof |
+| footprint and storey count | from the brief; a townhouse is narrow and tall, a ranch wide and low |
+| which walls survive a cutaway | keep two adjacent walls; the front-right pair goes |
+| room programme | default partitions are two cross walls; add `part` walls for a specific layout |
+| overrides | `wallThickness` (masonry 0.25), `storeyHeight` (commercial 3.6), `windowSpacing` |
 
 ## Home typologies
 

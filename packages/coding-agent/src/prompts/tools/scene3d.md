@@ -1,4 +1,16 @@
-Build a parametric 3D scene one piece at a time. The tool computes every derived dimension — stacking heights, window pitch, overhangs, mast placement — so do not do that arithmetic yourself.
+Build a parametric 3D scene one piece at a time.
+
+## Sequence
+
+| request | calls |
+|---|---|
+| a house or small structure | `building` → `emit` |
+| a human figure | `figure` → `emit` |
+| a tower | `massing` → `windows`/`cornice`/`door`/`mast` → `emit` |
+| anything else | `part` (with `on`/`mount`) → `emit` |
+
+`emit` is the only op that writes a file. `building` and `figure` derive every dimension they can,
+so pass the few numbers they ask for and let them work. The tool computes every derived dimension — stacking heights, window pitch, overhangs, mast placement — so do not do that arithmetic yourself.
 
 Sequence:
 
