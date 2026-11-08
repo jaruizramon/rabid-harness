@@ -340,6 +340,71 @@ describe("scene3d", () => {
 		expect(levels.relief).toBeGreaterThan(levels.openings!);
 	});
 
+	it("builds an art deco tower: three tiers, windows on each, roof access, exterior only", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "massing", tiers: 3, baseWidth: 120, taper: 0.78, totalHeight: 300 });
+		for (const tier of ["tier1", "tier2", "tier3"] as const) {
+			const res = await run(tool, { op: "windows", on: tier, rows: 5, cols: 6 });
+			expect(res.isError).toBe(false);
+		}
+		await run(tool, { op: "cornice", on: "tier3", height: 6, overhang: 4, material: "metal" });
+		// roof access: a bulkhead on the top tier with a door at its base
+		await run(tool, {
+			op: "part",
+			tag: "penthouse",
+			on: "tier3",
+			shape: "box",
+			w: 26,
+			h: 18,
+			d: 18,
+			material: "stone",
+		});
+		await run(tool, {
+			op: "part",
+			tag: "penthouse_door",
+			on: "penthouse",
+			mount: "front",
+			at: 0,
+			align: "bottom",
+			shape: "box",
+			w: 5,
+			h: 12,
+			d: 1,
+			material: "accent",
+		});
+		await run(tool, { op: "part", tag: "mast", on: "penthouse", shape: "cylinder", w: 4, h: 40, d: 4, material: "metal" });
+
+		const view = await run(tool, { op: "view" });
+		const parts = view.details?.parts ?? [];
+		const tiers = parts.filter(part => part.tag.startsWith("tier")).sort((a, b) => a.y - b.y);
+		expect(tiers).toHaveLength(3);
+		// three setbacks: each tier narrower than the one below
+		for (let i = 1; i < tiers.length; i++) expect(tiers[i]!.w).toBeLessThan(tiers[i - 1]!.w);
+		// every tier has a lit window band
+		expect(tiers.every(tier => tier.detail && tier.detail.rows * tier.detail.cols >= 12)).toBe(true);
+
+		const top = tiers[2]!;
+		const penthouse = parts.find(part => part.tag === "penthouse")!;
+		expect(penthouse.y).toBeCloseTo(top.y + top.h, 6);
+		// the access door sits on the bulkhead's base, not buried in the roof
+		const door = parts.find(part => part.tag === "penthouse_door")!;
+		expect(door.y).toBeCloseTo(penthouse.y, 6);
+		const mast = parts.find(part => part.tag === "mast")!;
+		expect(mast.y).toBeCloseTo(penthouse.y + penthouse.h, 6);
+
+		const check = await run(tool, { op: "validate" });
+		expect(check.text).toContain("no structural problems");
+
+		const path = `/tmp/artdeco-${process.pid}.html`;
+		const emitted = await run(tool, { op: "emit", path });
+		expect(emitted.isError).toBe(false);
+		const html = await Bun.file(path).text();
+		// exterior only: no cutaway was requested, so the page is a closed tower
+		expect(html).toContain("THREE.CylinderGeometry");
+		expect(html.match(/add\(new THREE\.BoxGeometry/g)?.length ?? 0).toBeGreaterThan(90);
+		await Bun.write(path, "");
+	});
+
 	it("clears the scratchpad on reset", async () => {
 		const tool = makeTool();
 		await run(tool, { op: "massing", tiers: 3, baseWidth: 100, taper: 0.8, totalHeight: 400 });

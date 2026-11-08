@@ -56,6 +56,9 @@ const scene3dSchema = type({
 	"mount?": type('"top" | "bottom" | "left" | "right" | "front" | "back"').describe(
 		"which face of `on` this part attaches to (default top)",
 	),
+	"align?": type('"center" | "bottom"').describe(
+		"side mounts: anchor the part's centre (default) or its bottom face at `at`",
+	),
 	"at?": type("number").describe("0-1 position along that face; for left/right/front/back it is the height fraction"),
 	"rows?": type("number").describe("window rows"),
 	"cols?": type("number").describe("window columns"),
@@ -786,19 +789,19 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 				break;
 			case "left":
 				px = host.x - (host.w + w) / 2;
-				py = host.y + host.h * at - h / 2;
+				py = host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
 				break;
 			case "right":
 				px = host.x + (host.w + w) / 2;
-				py = host.y + host.h * at - h / 2;
+				py = host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
 				break;
 			case "front":
 				pz = host.z + (host.d + d) / 2;
-				py = host.y + host.h * at - h / 2;
+				py = host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
 				break;
 			case "back":
 				pz = host.z - (host.d + d) / 2;
-				py = host.y + host.h * at - h / 2;
+				py = host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
 				break;
 		}
 	}
@@ -986,9 +989,11 @@ function defaultEye(parts: readonly Scene3DPart[]): [number, number, number] {
 	return [cx + r * 1.6, cy + r * 0.8, cz + r * 2.0];
 }
 
-/** Camera position guaranteed outside every part, marching away from the centre when needed. */
+/** Camera position fitted to the subject's bounding sphere and kept outside every part. */
 function frameCamera(parts: readonly Scene3DPart[]): [number, number, number] {
-	let eye = defaultEye(parts);
+	const xs = parts.map(part => part.x);
+	const ys = parts.map(part => part.y + part.h / 2);
+	const zs = parts.map(part => part.z);
 	const minX = Math.min(...parts.map(part => boxOf(part).x0));
 	const maxX = Math.max(...parts.map(part => boxOf(part).x1));
 	const minY = Math.min(...parts.map(part => part.y));
@@ -996,14 +1001,22 @@ function frameCamera(parts: readonly Scene3DPart[]): [number, number, number] {
 	const minZ = Math.min(...parts.map(part => boxOf(part).z0));
 	const maxZ = Math.max(...parts.map(part => boxOf(part).z1));
 	const centre: [number, number, number] = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
-	const r = Math.max(maxX - minX, maxY - minY, maxZ - minZ) || 1;
+	const sx = maxX - minX;
+	const sy = maxY - minY;
+	const sz = maxZ - minZ;
+	const radius = Math.max(0.5 * Math.hypot(sx, sy, sz), 1);
+	const fov = (34 * Math.PI) / 180;
+	const dist = (radius / Math.sin(fov / 2)) * 1.12;
+	const dir: [number, number, number] = [0.55, 0.22, 0.81];
+	const len = Math.hypot(...dir);
+	let eye: [number, number, number] = [
+		centre[0] + (dir[0] / len) * dist,
+		centre[1] + (dir[1] / len) * dist,
+		centre[2] + (dir[2] / len) * dist,
+	];
 	for (let step = 0; step < 40; step++) {
-		if (!parts.some(part => contains(part, eye))) return eye;
-		eye = [
-			eye[0] + (eye[0] - centre[0]) * 0.15 + r * 0.05,
-			eye[1] + (eye[1] - centre[1]) * 0.15,
-			eye[2] + (eye[2] - centre[2]) * 0.15 + r * 0.05,
-		];
+		if (!parts.some(part => contains(part, eye))) break;
+		eye = [eye[0] * 1.15, eye[1] * 1.05, eye[2] * 1.15];
 	}
 	return eye;
 }
@@ -1036,6 +1049,23 @@ function checkScript(source: string): string | null {
 
 function html(state: SceneState): string {
 	const eye = state.parts.length > 0 ? frameCamera(state.parts) : [0, 0, 0];
+	// pick a canvas that matches the subject: a tower gets a portrait frame
+	const bounds = state.parts.reduce(
+		(acc, part) => {
+			const b = boxOf(part);
+			return {
+				x0: Math.min(acc.x0, b.x0), x1: Math.max(acc.x1, b.x1),
+				y0: Math.min(acc.y0, b.y0), y1: Math.max(acc.y1, b.y1),
+				z0: Math.min(acc.z0, b.z0), z1: Math.max(acc.z1, b.z1),
+			};
+		},
+		{ x0: 0, x1: 1, y0: 0, y1: 1, z0: 0, z1: 1 },
+	);
+	const spanY = bounds.y1 - bounds.y0;
+	const spanXZ = Math.max(bounds.x1 - bounds.x0, bounds.z1 - bounds.z0);
+	const portrait = spanY > 1.45 * spanXZ;
+	const vw = portrait ? 720 : 960;
+	const vh = portrait ? 960 : 600;
 	const geometry: string[] = [];
 	for (const part of state.parts) {
 		const material =
@@ -1097,12 +1127,16 @@ function html(state: SceneState): string {
 		if (!part.detail) continue;
 		const { rows, cols } = part.detail;
 		const pitchX = part.w / cols;
-		const pitchY = part.h / rows;
+		// leave a sill margin at the bottom and a head margin at the top so the grid
+		// never bleeds through a cornice or the slab above
+		const margin = Math.min(1.6, part.h * 0.12);
+		const usableH = Math.max(part.h - margin * 2, 0.4);
+		const pitchY = usableH / rows;
 		for (let row = 0; row < rows; row++) {
 			for (let col = 0; col < cols; col++) {
 				const x = part.x - part.w / 2 + col * pitchX + pitchX / 2;
-				const y = part.y + row * pitchY + pitchY * 0.45;
-				const z = part.z + part.d / 2;
+				const y = part.y + margin + row * pitchY + pitchY * 0.45;
+				const z = part.z + part.d / 2 + 0.02;
 				geometry.push(
 					`add(new THREE.BoxGeometry(${(pitchX * 0.52).toFixed(3)},${(pitchY * 0.5).toFixed(3)},${(part.d * 0.04).toFixed(3)}),windowMat,${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)},null,null);`,
 				);
@@ -1145,9 +1179,9 @@ function html(state: SceneState): string {
 window.__scene3d_start = function () {
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0b1220);
-const camera = new THREE.PerspectiveCamera(34, 960/600, 1, 20000);
+const camera = new THREE.PerspectiveCamera(34, ${vw}/${vh}, 0.5, 40000);
 const renderer = new THREE.WebGLRenderer({antialias:true});
-renderer.setSize(960, 600);
+renderer.setSize(${vw}, ${vh});
 renderer.shadowMap.enabled = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 document.body.appendChild(renderer.domElement);
@@ -1155,6 +1189,8 @@ document.body.appendChild(renderer.domElement);
 scene.add(new THREE.HemisphereLight(0xbcd4ff, 0x1a2230, 1.15));
 const key = new THREE.DirectionalLight(0xfff2d8, 2.4);
 key.castShadow = true;
+key.shadow.bias = -0.0004;
+key.shadow.normalBias = 0.03;
 scene.add(key);
 const rim = new THREE.DirectionalLight(0x7fa8ff, 1.1);
 rim.position.set(-900, 600, -800);
@@ -1183,6 +1219,7 @@ const s = bbox.getSize(new THREE.Vector3());
 const r = Math.max(s.x, s.y, s.z);
 scene.fog = new THREE.Fog(0x0b1220, r * 3.4, r * 11);
 key.position.set(r * 1.1, r * 2.2, r * 1.4);
+key.shadow.mapSize.set(2048, 2048);
 key.shadow.camera.left = -r * 1.3; key.shadow.camera.right = r * 1.3;
 key.shadow.camera.top = r * 1.3; key.shadow.camera.bottom = -r * 0.4;
 key.shadow.camera.updateProjectionMatrix();
@@ -1309,8 +1346,8 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 				}
 			}
 			if (state.parts.length > MAX_PARTS) throw new Error(`scene exceeds ${MAX_PARTS} parts`);
-			if (params.op !== "view" && params.op !== "validate") {
-				text = `${text}\nnext: call scene3d op="emit" with a path — the scene is not written until emit returns it`;
+			if (params.op === "building" || params.op === "figure" || params.op === "massing") {
+				text = `${text}\nnext: keep adding pieces, then call scene3d op="emit" — the scene is not written until emit returns a path`;
 			}
 			return { content: [{ type: "text", text }], details: { parts: state.parts } };
 		} catch (error) {
