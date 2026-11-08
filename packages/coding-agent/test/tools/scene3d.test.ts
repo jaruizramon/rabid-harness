@@ -317,6 +317,29 @@ describe("scene3d", () => {
 		expect(res.text).toContain("contradicts");
 	});
 
+	it("builds a gable roof from two rotated slabs meeting at a ridge", async () => {
+		const tool = makeTool();
+		const res = await run(tool, { op: "building", w: 11, d: 8, storeys: 2, roof: "gable" });
+		expect(res.isError).toBe(false);
+		const parts = res.details?.parts ?? [];
+		const slopes = parts.filter(part => part.tag.startsWith("b_gable_"));
+		expect(slopes).toHaveLength(2);
+		expect(slopes.every(slope => slope.rot && Math.abs(slope.rot[0]) > 10)).toBe(true);
+		// the two slopes tilt in opposite directions and share the ridge line at z = 0
+		expect(Math.sign(slopes[0]!.rot![0])).toBe(-Math.sign(slopes[1]!.rot![0]));
+	});
+
+	it("honours the facade detail budget", async () => {
+		const levels = { none: 0, openings: 0, relief: 0 } as Record<string, number>;
+		for (const detail of ["none", "openings", "relief"] as const) {
+			const tool = makeTool();
+			const res = await run(tool, { op: "building", w: 11, d: 8, storeys: 2, detail });
+			levels[detail] = (res.details?.parts ?? []).length;
+		}
+		expect(levels.openings).toBeGreaterThan(levels.none!);
+		expect(levels.relief).toBeGreaterThan(levels.openings!);
+	});
+
 	it("clears the scratchpad on reset", async () => {
 		const tool = makeTool();
 		await run(tool, { op: "massing", tiers: 3, baseWidth: 100, taper: 0.8, totalHeight: 400 });

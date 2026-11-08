@@ -40,7 +40,7 @@ const scene3dSchema = type({
 	"cutaway?": type("boolean").describe(
 		"building: remove the front and right walls and the ceilings (default false — a closed house)",
 	),
-	"roof?": type('"flat" | "hip"').describe("building: roof form, default hip"),
+	"roof?": type('"flat" | "hip" | "gable"').describe("building: roof form, default hip"),
 	"stairs?": type("boolean").describe("building: emit a stair between storeys (default true)"),
 	"windowSpacing?": type("number").describe("building: target distance between window centres, default 2.4"),
 	"bays?": type("number").describe("building: window bays per facade, overriding windowSpacing"),
@@ -65,6 +65,11 @@ const scene3dSchema = type({
 	"tag?": type("string").describe("part tag, required for op=part"),
 	"shape?": Shape.describe("box (default), sphere, capsule, cone, frustum"),
 	"topWidth?": type("number").describe("frustum: width of the top face; defaults to w"),
+	"rotX?": type("number").describe("rotation about X in degrees (pitched roofs, ramps)"),
+	"rotZ?": type("number").describe("rotation about Z in degrees"),
+	"detail?": type('"none" | "openings" | "relief"').describe(
+		"building: facade detail budget — openings only, or openings plus pilasters, sills and string courses",
+	),
 	"x?": type("number").describe("part centre x"),
 	"y?": type("number").describe("part bottom-face height"),
 	"z?": type("number").describe("part centre z"),
@@ -81,6 +86,7 @@ export interface Scene3DPart {
 	readonly shape: "box" | "cylinder" | "sphere" | "capsule" | "cone" | "frustum";
 	readonly topWidth?: number;
 	readonly host?: string;
+	readonly rot?: readonly [number, number, number];
 	readonly x: number;
 	readonly y: number;
 	readonly z: number;
@@ -522,7 +528,10 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 	}
 
 	const cutaway = params.cutaway === true;
-	const roof: "flat" | "hip" = params.roof === "flat" ? "flat" : "hip";
+	const roof: "flat" | "hip" | "gable" =
+		params.roof === "flat" ? "flat" : params.roof === "gable" ? "gable" : "hip";
+	const detail: "none" | "openings" | "relief" =
+		params.detail === "none" ? "none" : params.detail === "relief" ? "relief" : "openings";
 	const stairs = params.stairs !== false;
 	const spacing = finite(params.windowSpacing, "windowSpacing", 2.4);
 	const wallMat = params.material ?? "stone";
@@ -614,18 +623,51 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		const pane = (tag: string, x: number, z: number, w: number, dep: number, host: string) =>
 			push(tag, x, floorY + 0.9, z, w, 1.2, dep, host, "glass");
 
-		for (let k = 0; k < count; k++) {
+		for (let k = 0; k < count && detail !== "none"; k++) {
 			const cx = -W / 2 + (W / count) * (k + 0.5);
 			pane(`b_win_n_${i + 1}_${k + 1}`, cx, -D / 2 + t / 2, winW, t * 1.6, `b_wall_n_${i + 1}`);
 			if (!cutaway) {
 				pane(`b_win_s_${i + 1}_${k + 1}`, cx, D / 2 - t / 2, winW, t * 1.6, `b_wall_s_${i + 1}`);
 			}
 		}
-		for (let k = 0; k < countW; k++) {
+		for (let k = 0; k < countW && detail !== "none"; k++) {
 			const cz = -D / 2 + (D / countW) * (k + 0.5);
 			pane(`b_win_w_${i + 1}_${k + 1}`, -W / 2 + t / 2, cz, t * 1.6, winD, `b_wall_w_${i + 1}`);
 			if (!cutaway) {
 				pane(`b_win_e_${i + 1}_${k + 1}`, W / 2 - t / 2, cz, t * 1.6, winD, `b_wall_e_${i + 1}`);
+			}
+		}
+		if (detail === "relief") {
+			const bandTop = floorY + wallH - 0.14;
+			// string course along each kept facade
+			push(`b_band_n_${i + 1}`, 0, bandTop, -D / 2, W, 0.14, t * 1.5, `b_wall_n_${i + 1}`, "stone");
+			push(`b_band_w_${i + 1}`, -W / 2, bandTop, 0, t * 1.5, 0.14, D, `b_wall_w_${i + 1}`, "stone");
+			if (!cutaway) {
+				push(`b_band_s_${i + 1}`, 0, bandTop, D / 2, W, 0.14, t * 1.5, `b_wall_s_${i + 1}`, "stone");
+				push(`b_band_e_${i + 1}`, W / 2, bandTop, 0, t * 1.5, 0.14, D, `b_wall_e_${i + 1}`, "stone");
+			}
+			// pilasters on the bay boundaries, projecting past the wall face
+			for (let k = 0; k <= count; k++) {
+				const px = -W / 2 + (W / count) * k;
+				push(`b_pil_n_${i + 1}_${k}`, px, floorY, -D / 2, 0.12, wallH, t * 1.6, `b_wall_n_${i + 1}`, "stone");
+				if (!cutaway) {
+					push(`b_pil_s_${i + 1}_${k}`, px, floorY, D / 2, 0.12, wallH, t * 1.6, `b_wall_s_${i + 1}`, "stone");
+				}
+			}
+			for (let k = 0; k <= countW; k++) {
+				const pz = -D / 2 + (D / countW) * k;
+				push(`b_pil_w_${i + 1}_${k}`, -W / 2, floorY, pz, t * 1.6, wallH, 0.12, `b_wall_w_${i + 1}`, "stone");
+				if (!cutaway) {
+					push(`b_pil_e_${i + 1}_${k}`, W / 2, floorY, pz, t * 1.6, wallH, 0.12, `b_wall_e_${i + 1}`, "stone");
+				}
+			}
+			// sills under every opening
+			for (let k = 0; k < count; k++) {
+				const cx = -W / 2 + (W / count) * (k + 0.5);
+				push(`b_sill_n_${i + 1}_${k + 1}`, cx, floorY + 0.84, -D / 2, winW + 0.16, 0.08, t * 1.6, `b_wall_n_${i + 1}`, "stone");
+				if (!cutaway) {
+					push(`b_sill_s_${i + 1}_${k + 1}`, cx, floorY + 0.84, D / 2, winW + 0.16, 0.08, t * 1.6, `b_wall_s_${i + 1}`, "stone");
+				}
 			}
 		}
 		// entrance: front facade when the house is closed, west facade in a cutaway
@@ -660,6 +702,32 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		push("b_parapet_n", 0, level(storeys), -D / 2, W + 0.3, 0.45, 0.3, topTag, "stone");
 		push("b_parapet_s", 0, level(storeys), D / 2, W + 0.3, 0.45, 0.3, topTag, "stone");
 		push("b_parapet_w", -W / 2, level(storeys), 0, 0.3, 0.45, D + 0.3, topTag, "stone");
+	} else if (roof === "gable") {
+		// two slabs meeting at a ridge along X; each is rotated so its inner edge is the ridge
+		const over = 0.45;
+		const run = D / 2 + over;
+		const rise = Math.min(2.6, (D / 2) * 0.62);
+		const L = Math.hypot(run, rise);
+		const theta = (Math.atan2(rise, run) * 180) / Math.PI;
+		const eave = level(storeys);
+		for (const side of [1, -1] as const) {
+			const partner = side === 1 ? "n" : "s";
+			state.parts.push({
+				tag: `b_gable_${partner}`,
+				shape: "box",
+				x: 0,
+				y: eave + rise / 2 - 0.06,
+				z: (side * run) / 2,
+				w: W + over * 2,
+				h: 0.14,
+				d: L,
+				material: "stone",
+				host: topTag,
+				rot: [side * theta, 0, 0],
+			});
+		}
+		// ridge cap closes the seam at the cross point
+		push("b_ridge", 0, eave + rise - 0.06, 0, W + over * 2, 0.14, 0.3, topTag, "stone");
 	} else if (roof === "hip") {
 		// four stepped rings: reads as a hipped roof without needing rotated geometry
 		const roofH = Math.min(2.2, Math.min(W, D) * 0.28);
@@ -750,7 +818,14 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 	if (topWidth !== undefined && (topWidth <= 0 || topWidth > w * 4)) {
 		throw new Error("topWidth must be positive and at most 4x the base width");
 	}
-	const record: Scene3DPart = { ...part, ...(topWidth !== undefined ? { topWidth } : {}) };
+	const rx = params.rotX !== undefined ? finite(params.rotX, "rotX", 0) : undefined;
+	const rz = params.rotZ !== undefined ? finite(params.rotZ, "rotZ", 0) : undefined;
+	const rot = rx !== undefined || rz !== undefined ? ([rx ?? 0, 0, rz ?? 0] as const) : undefined;
+	const record: Scene3DPart = {
+		...part,
+		...(topWidth !== undefined ? { topWidth } : {}),
+		...(rot ? { rot } : {}),
+	};
 	if (params.color !== undefined) {
 		state.parts.push({ ...record, color: params.color });
 	} else {
@@ -945,6 +1020,20 @@ function summarise(state: SceneState): string {
 	return [`scene3d: ${state.parts.length} parts`, ...lines].join("\n");
 }
 
+/** Cheap syntax validation of the generated scene script; returns an error string or null. */
+function checkScript(source: string): string | null {
+	const start = source.indexOf("window.__scene3d_start = function () {");
+	const end = source.lastIndexOf("};");
+	if (start === -1 || end <= start) return "generated scene script is missing its entry point";
+	const body = source.slice(start + "window.__scene3d_start = function () {".length, end);
+	try {
+		new Function(body);
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+	return null;
+}
+
 function html(state: SceneState): string {
 	const eye = state.parts.length > 0 ? frameCamera(state.parts) : [0, 0, 0];
 	const geometry: string[] = [];
@@ -970,39 +1059,39 @@ function html(state: SceneState): string {
 			case "cylinder": {
 				const r = w / 2;
 				geometry.push(
-					`add(new THREE.CylinderGeometry(${r.toFixed(3)},${r.toFixed(3)},${h.toFixed(3)},24),${material},${cx},${cy},${cz});`,
+					`add(new THREE.CylinderGeometry(${r.toFixed(3)},${r.toFixed(3)},${h.toFixed(3)},24),${material},${cx},${cy},${cz},null,null);`,
 				);
 				break;
 			}
 			case "sphere":
 				geometry.push(
-					`add(new THREE.SphereGeometry(0.5,24,16),${material},${cx},${cy},${cz},${w.toFixed(3)},${h.toFixed(3)},${d.toFixed(3)});`,
+					`add(new THREE.SphereGeometry(0.5,24,16),${material},${cx},${cy},${cz},[${w.toFixed(3)},${h.toFixed(3)},${d.toFixed(3)}],null);`,
 				);
 				break;
 			case "capsule": {
 				const r = w / 2;
 				const body = Math.max(h - w, 0.01);
 				geometry.push(
-					`add(new THREE.CapsuleGeometry(${r.toFixed(3)},${body.toFixed(3)},8,16),${material},${cx},${cy},${cz},1,1,${girthScale.toFixed(3)});`,
+					`add(new THREE.CapsuleGeometry(${r.toFixed(3)},${body.toFixed(3)},8,16),${material},${cx},${cy},${cz},[1,1,${girthScale.toFixed(3)}],null);`,
 				);
 				break;
 			}
 			case "cone":
 				geometry.push(
-					`add(new THREE.ConeGeometry(${(w / 2).toFixed(3)},${h.toFixed(3)},24),${material},${cx},${cy},${cz},1,1,${girthScale.toFixed(3)});`,
+					`add(new THREE.ConeGeometry(${(w / 2).toFixed(3)},${h.toFixed(3)},24),${material},${cx},${cy},${cz},[1,1,${girthScale.toFixed(3)}],null);`,
 				);
 				break;
 			case "frustum": {
 				const bottom = w / Math.SQRT2;
 				const top = (part.topWidth ?? w) / Math.SQRT2;
 				geometry.push(
-					`add(new THREE.CylinderGeometry(${top.toFixed(3)},${bottom.toFixed(3)},${h.toFixed(3)},4),${material},${cx},${cy},${cz},1,1,${girthScale.toFixed(3)},${(Math.PI / 4).toFixed(4)});`,
+					`add(new THREE.CylinderGeometry(${top.toFixed(3)},${bottom.toFixed(3)},${h.toFixed(3)},4),${material},${cx},${cy},${cz},[1,1,${girthScale.toFixed(3)}],[0,${(Math.PI / 4).toFixed(4)},0]);`,
 				);
 				break;
 			}
 			default:
 				geometry.push(
-					`add(new THREE.BoxGeometry(${w.toFixed(3)},${h.toFixed(3)},${d.toFixed(3)}),${material},${cx},${cy},${cz});`,
+					`add(new THREE.BoxGeometry(${w.toFixed(3)},${h.toFixed(3)},${d.toFixed(3)}),${material},${cx},${cy},${cz},null,${part.rot ? `[${part.rot.map(v => ((v * Math.PI) / 180).toFixed(4)).join(",")}]` : "null"});`,
 				);
 		}
 		if (!part.detail) continue;
@@ -1015,7 +1104,7 @@ function html(state: SceneState): string {
 				const y = part.y + row * pitchY + pitchY * 0.45;
 				const z = part.z + part.d / 2;
 				geometry.push(
-					`add(new THREE.BoxGeometry(${(pitchX * 0.52).toFixed(3)},${(pitchY * 0.5).toFixed(3)},${(part.d * 0.04).toFixed(3)}),windowMat,${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)});`,
+					`add(new THREE.BoxGeometry(${(pitchX * 0.52).toFixed(3)},${(pitchY * 0.5).toFixed(3)},${(part.d * 0.04).toFixed(3)}),windowMat,${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)},null,null);`,
 				);
 			}
 		}
@@ -1078,11 +1167,11 @@ ground.rotation.x = -Math.PI/2; ground.receiveShadow = true; scene.add(ground);
 const windowMat = new THREE.MeshStandardMaterial(
   {color:0xffd27a, emissive:0xffb347, emissiveIntensity:1.15, roughness:0.4});
 const boxes = [];
-function add(g, m, x, y, z, sx, sy, sz, ry){
+function add(g, m, x, y, z, scale, rot){
   const mesh = new THREE.Mesh(g, m);
   mesh.position.set(x, y, z);
-  if (sx !== undefined) mesh.scale.set(sx, sy, sz);
-  if (ry !== undefined) mesh.rotation.y = ry;
+  if (scale) mesh.scale.set(scale[0], scale[1], scale[2]);
+  if (rot) mesh.rotation.set(rot[0], rot[1], rot[2]);
   mesh.castShadow = true; mesh.receiveShadow = true;
   scene.add(mesh); boxes.push(mesh);
 }
@@ -1199,7 +1288,12 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 						);
 					}
 					const path = params.path?.trim() || "scene3d.html";
-					await Bun.write(path, html(state));
+					const source = html(state);
+					const syntaxError = checkScript(source);
+					if (syntaxError) {
+						throw new Error(`generated scene script does not parse: ${syntaxError}`);
+					}
+					await Bun.write(path, source);
 					text =
 						`scene3d: wrote ${state.parts.length} parts to ${path}` +
 						(problems.length > 0
