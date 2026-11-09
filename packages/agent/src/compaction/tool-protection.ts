@@ -63,6 +63,17 @@ export function isArtifactRecoveryToolResult(context: ProtectedToolContext): boo
 	return meta?.source?.type === "internal" && (meta.source.value?.startsWith(ARTIFACT_INTERNAL_URL_PREFIX) ?? false);
 }
 
+const DEVICE_INTERNAL_URL_PREFIX = "xd://";
+
+/**
+ * Reads of an `xd://` device contract (the scene3d prompt, a mounted MCP tool's
+ * docs) are reference material the agent consults across a whole task, like a
+ * skill. Shaking one leaves an opaque artifact pointer mid-task; keep it.
+ */
+export function isDeviceDocReadToolResult(context: ProtectedToolContext): boolean {
+	return getReadToolPath(context)?.startsWith(DEVICE_INTERNAL_URL_PREFIX) ?? false;
+}
+
 export function isProtectedToolResult(
 	toolResult: ToolResultMessage,
 	toolCall: AgentToolCall | undefined,

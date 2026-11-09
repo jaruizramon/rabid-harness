@@ -20,6 +20,7 @@ import {
 	collectToolCallsById,
 	getToolResultMessage,
 	isArtifactRecoveryToolResult,
+	isDeviceDocReadToolResult,
 	isProtectedToolResult,
 	isSkillReadToolResult,
 	type ProtectedToolMatcher,
@@ -48,7 +49,7 @@ export interface ShakeConfig {
 export const DEFAULT_SHAKE_CONFIG: ShakeConfig = {
 	protectTokens: 16_000,
 	minSavings: 4_000,
-	protectedTools: ["skill", isSkillReadToolResult, isArtifactRecoveryToolResult],
+	protectedTools: ["skill", isSkillReadToolResult, isDeviceDocReadToolResult, isArtifactRecoveryToolResult],
 	fenceMinTokens: 400,
 };
 

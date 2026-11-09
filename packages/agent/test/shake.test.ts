@@ -10,6 +10,7 @@ import {
 } from "@rabid/agent-core/compaction";
 import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage } from "@rabid/ai";
 import { convertMessageToLlm } from "../src/compaction/messages";
+import { isDeviceDocReadToolResult } from "../src/compaction/tool-protection";
 
 const tokenizer = new Tokenizer();
 
@@ -266,5 +267,35 @@ describe("collectShakeRegions — useless results", () => {
 	test("an error result never bypasses the window even when flagged", () => {
 		const entry = messageEntry(toolResultMessage("search", "boom\n".repeat(50), { useless: true, isError: true }));
 		expect(collectShakeRegions([entry], tokenizer, cfg({ protectTokens: 1_000_000 }))).toHaveLength(0);
+	});
+});
+
+describe("collectShakeRegions — device contracts", () => {
+	test("keeps a read of an xd:// device contract out of the shake set", () => {
+		const call: ToolCall = { type: "toolCall", id: "xd-read", name: "read", arguments: { path: "xd://scene3d" } };
+		const callEntry = messageEntry(assistantMessage([call]));
+		const resultEntry = messageEntry(
+			toolResultMessage("read", "Build a parametric 3D scene ".repeat(200), { toolCallId: "xd-read" }),
+		);
+		const regions = collectShakeRegions(
+			[callEntry, resultEntry],
+			tokenizer,
+			cfg({ protectedTools: [isDeviceDocReadToolResult] }),
+		);
+		expect(regions).toHaveLength(0);
+	});
+
+	test("a regular read with the same size is still shakeable", () => {
+		const call: ToolCall = { type: "toolCall", id: "file-read", name: "read", arguments: { path: "src/index.ts" } };
+		const callEntry = messageEntry(assistantMessage([call]));
+		const resultEntry = messageEntry(
+			toolResultMessage("read", "export const value = 1; ".repeat(200), { toolCallId: "file-read" }),
+		);
+		const regions = collectShakeRegions(
+			[callEntry, resultEntry],
+			tokenizer,
+			cfg({ protectedTools: [isDeviceDocReadToolResult] }),
+		);
+		expect(regions).toHaveLength(1);
 	});
 });
