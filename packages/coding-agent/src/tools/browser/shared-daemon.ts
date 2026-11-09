@@ -9,6 +9,7 @@
  * processes converge on a single launch instead of a launch storm.
  */
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { acquireFileLock, type FileLockHandle, logger, withTimeout } from "@rabid/utils";
 import { type DaemonBrokerClient, daemonClientForProject } from "../../launch/client";
@@ -19,6 +20,7 @@ import { throwIfAborted } from "../tool-errors";
 import { probeCdpStatus } from "./attach";
 import {
 	discardOwnedProfileSessions,
+	ensureChromiumExecutable,
 	resolveSharedBrowserLaunchSpec,
 	type SharedBrowserLaunchSpec,
 	seedOwnedProfilePreferences,
@@ -77,9 +79,47 @@ export function isSharedBrowserDaemonName(name: string): boolean {
 /**
  * Stable profile under the broker's runtime dir: reused across launches, and
  * never contended by pre-daemon Chromiums that used throwaway temp profiles.
+ *
+ * Snap-confined Chromium cannot write below a hidden home path, so the broker
+ * runtime dir (under `~/.rabid`) is denied and Chromium exits before creating
+ * its SingletonLock. Use the snap's own writable area instead.
  */
-function sharedBrowserProfileDir(projectDir: string, name: string): string {
+function sharedBrowserProfileDir(projectDir: string, name: string, executablePath?: string): string {
+	const snap =
+		executablePath !== undefined && (executablePath.includes("/snap/") || executablePath.includes("/snap/bin/"));
+	if (snap) {
+		const root = process.env.SNAP_USER_COMMON ?? path.join(os.homedir(), "snap", "chromium", "common");
+		return path.join(root, "rabid-browser", Bun.hash(projectDir).toString(36), `${name}.profile`);
+	}
 	return path.join(daemonRuntimeDir(projectDir), `${name}.profile`);
+}
+
+/** Test seam for the snap-vs-runtime profile decision. */
+export function sharedBrowserProfileDirForTest(projectDir: string, name: string, executablePath?: string): string {
+	return sharedBrowserProfileDir(projectDir, name, executablePath);
+}
+
+/** Follow symlinks so a `/usr/bin/chromium` snap wrapper is recognised as a snap binary. */
+async function resolvedExecutablePath(): Promise<string | undefined> {
+	const executablePath = await ensureChromiumExecutable();
+	if (!executablePath) return undefined;
+	try {
+		return await fs.realpath(executablePath);
+	} catch {
+		return executablePath;
+	}
+}
+
+/** Last lines of the daemon's own output, for the caller's error message. */
+export async function sharedBrowserFailureDetail(projectDir: string, headless: boolean): Promise<string | undefined> {
+	const name = sharedBrowserDaemonName(headless);
+	try {
+		const output = await fs.readFile(path.join(daemonRuntimeDir(projectDir), "daemons", name, "output.log"), "utf8");
+		const lines = output.trim().split("\n").slice(-6).join("\n");
+		return lines.length > 0 ? lines : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 function wsEndpointOf(snapshot: DaemonSnapshot | undefined): string | undefined {
@@ -120,7 +160,7 @@ export async function ensureSharedBrowser(opts: {
 }): Promise<SharedBrowserEndpoint | null> {
 	const client = await daemonClientForProject(opts.projectDir);
 	const name = sharedBrowserDaemonName(opts.headless);
-	const userDataDir = sharedBrowserProfileDir(client.projectDir, name);
+	const userDataDir = sharedBrowserProfileDir(client.projectDir, name, await resolvedExecutablePath());
 	const launch = await resolveSharedBrowserLaunchSpec({
 		headless: opts.headless,
 		userDataDir,
@@ -145,6 +185,11 @@ export async function ensureSharedBrowser(opts: {
 			claim?.release();
 		}
 	}
+	const detail = await sharedBrowserFailureDetail(client.projectDir, opts.headless);
+	logger.warn("Shared browser did not start", {
+		userDataDir,
+		...(detail ? { output: detail } : {}),
+	});
 	return null;
 }
 
@@ -179,7 +224,7 @@ export async function restartSharedBrowser(
 	name: string,
 	signal?: AbortSignal,
 ): Promise<DaemonSnapshot> {
-	const userDataDir = sharedBrowserProfileDir(client.projectDir, name);
+	const userDataDir = sharedBrowserProfileDir(client.projectDir, name, await resolvedExecutablePath());
 	const claim = await claimProfile(userDataDir, signal);
 	if (!claim) throw new Error(`${name} is being started by another rabid process; try again shortly`);
 	try {

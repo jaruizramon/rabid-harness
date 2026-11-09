@@ -594,9 +594,9 @@ def _make_browser():
 
         async def open(
             self,
+            url=None,
             *,
             name=None,
-            url=None,
             app=None,
             viewport=None,
             wait_until=None,
@@ -611,7 +611,15 @@ def _make_browser():
             timeout=None,
             persist=None,
         ):
-            """Open or attach to a browser tab and return its handle."""
+            """Open or attach to a browser tab and return its handle.
+
+            Must be awaited. The first positional argument is the URL; every
+            other option is a keyword argument.
+            """
+            if url is not None and not isinstance(url, str):
+                raise TypeError(
+                    "browser.open() expects a URL string as its first argument; pass the other options as keywords"
+                )
             if name is not None:
                 _require_name(name, "browser.open()")
             details = await _invoke(

@@ -20,7 +20,7 @@ import { reapOrphanSharedTargets } from "./orphan-registry";
 import { ensureRelayDaemon, isLoopbackRelayUrl, restartRelayDaemon } from "./relay/daemon";
 import type { RelayKind } from "./relay/kind";
 import { waitForRelayExtension } from "./relay/probe";
-import { ensureSharedBrowser } from "./shared-daemon";
+import { ensureSharedBrowser, sharedBrowserFailureDetail } from "./shared-daemon";
 import type { TernKind } from "./tern/kind";
 import { TernSocketClient } from "./tern/wire";
 
@@ -498,8 +498,11 @@ async function openSharedHeadlessHandle(
 			signal: opts.signal,
 		});
 		if (!shared) {
+			const detail = await sharedBrowserFailureDetail(opts.cwd, kind.headless);
 			throw new ToolError(
-				`Shared browser daemon unavailable (broker start or Chromium launch failed); check \`rabid ps\` for rabid.browser.* daemons and ${getLogsDir()} for details`,
+				"Shared browser daemon unavailable (broker start or Chromium launch failed); " +
+					`check \`rabid ps\` for rabid.browser.* daemons and ${getLogsDir()} for details` +
+					(detail ? `\nChromium: ${detail}` : ""),
 			);
 		}
 		const puppeteer = await loadPuppeteer();
