@@ -194,6 +194,7 @@ import autoContinuePrompt from "../prompts/system/auto-continue.md" with { type:
 import checkpointActiveNoticeTemplate from "../prompts/system/checkpoint-active-notice.md" with { type: "text" };
 import correctionNoticePrompt from "../prompts/system/correction-notice.md" with { type: "text" };
 import visualGroundingNoticePrompt from "../prompts/system/visual-grounding-notice.md" with { type: "text" };
+import toolImageNoticePrompt from "../prompts/system/tool-image-notice.md" with { type: "text" };
 import interruptedThinkingTemplate from "../prompts/system/interrupted-thinking.md" with { type: "text" };
 import planModeActivePrompt from "../prompts/system/plan-mode-active.md" with { type: "text" };
 import planModeReferencePrompt from "../prompts/system/plan-mode-reference.md" with { type: "text" };
@@ -5220,13 +5221,14 @@ export class AgentSession implements SettingsScope {
 			this.agent.abort(TERMINAL_TOOL_RESULT_ABORT_REASON);
 		}
 		const ttsrResult = this.#ttsr.afterToolCall(ctx);
-		if (failureNote?.additionalContext === undefined) return ttsrResult;
-		return {
-			...ttsrResult,
-			additionalContext: ttsrResult?.additionalContext
-				? `${ttsrResult.additionalContext}\n\n${failureNote.additionalContext}`
-				: failureNote.additionalContext,
-		};
+		// A screenshot from a tool is evidence the model must actually inspect; the
+		// user-attachment notice never fires for tool-produced images.
+		const imageNote = ctx.result.content.some(block => block.type === "image") ? toolImageNoticePrompt : undefined;
+		const notes = [ttsrResult?.additionalContext, failureNote?.additionalContext, imageNote].filter(
+			(note): note is string => typeof note === "string" && note.length > 0,
+		);
+		if (notes.length === 0) return ttsrResult;
+		return { ...ttsrResult, additionalContext: notes.join("\n\n") };
 	}
 	/**
 	 * Emits the extension `tool_call` event for a loop-dispatched call at
