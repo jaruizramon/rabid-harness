@@ -17,6 +17,9 @@
 
 ### Fixed
 
+- The loop watchdog is result-aware: a repeated tool call only counts as a loop when its results are also unchanged. Re-emitting the same `emit` call after adding parts (`wrote 20 parts` → `22` → `27`) is progress, and it used to draw slaps every 30 s.
+- A hard slap now requires an assistant turn since the soft one, so it can no longer arrive seconds later claiming the model ignored a corrective it never got to answer.
+- The watchdog does not deliver a slap while the turn is streaming: a steer aborts the call in flight, which cancelled an in-progress `write`. The same corrective is delivered at the turn boundary.
 - `scene3d`'s completion contract states that an `emit` reply of `wrote N parts to <path>` is the proof and forbids `ls`/`stat` afterwards: the local model looped on re-verifying a successful write until the loop guard fired.
 - `scene3d` rejects an undeclared argument by name (`d_z` → "did you mean `z`?") and rejects a declared field the op does not read (`city` given `width`/`depth` now names `blocksX`/`blocksZ`). ArkType passed unknown keys through, so a batch with 153 `d_z` fields was accepted and every building landed at z=0 while the model believed the tool had rejected it.
 - `scene3d` `view` is a compact state report — counts by kind, bounds, and the last emitted file — instead of one line per part; `view` with `tag` lists the matching parts. A 1,400-part scene no longer becomes the largest block in the next compaction summary.

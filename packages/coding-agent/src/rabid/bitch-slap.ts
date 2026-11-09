@@ -7,7 +7,9 @@
  * making progress? Two failures count:
  *
  * - `looping`: the same tool call (same name and arguments) appears three
- *   times in the recent window, or the same answer is repeated verbatim.
+ *   times in the recent window **and produced the same result each time**, or
+ *   the same answer is repeated verbatim. A call whose result changed between
+ *   repeats is progress (emit → edit → emit), not a loop.
  * - `stalled`: the session is idle, the final assistant turn produced no tool
  *   call, and the todo ledger still has open items.
  *
@@ -62,14 +64,21 @@ function stableValue(value: unknown): string {
 	return `{${keys.map(key => `${JSON.stringify(key)}:${stableValue(value[key])}`).join(",")}}`;
 }
 
-function toolSignatures(message: AgentMessage): string[] {
+function toolCallEntries(message: AgentMessage): { id?: string; signature: string }[] {
 	if (message.role !== "assistant" || !Array.isArray(message.content)) return [];
-	const signatures: string[] = [];
+	const entries: { id?: string; signature: string }[] = [];
 	for (const part of message.content) {
 		if (!isRecord(part) || part.type !== "toolCall" || typeof part.name !== "string") continue;
-		signatures.push(`${part.name}:${stableValue(part.arguments)}`);
+		entries.push({
+			...(typeof part.id === "string" ? { id: part.id } : {}),
+			signature: `${part.name}:${stableValue(part.arguments)}`,
+		});
 	}
-	return signatures;
+	return entries;
+}
+
+function toolSignatures(message: AgentMessage): string[] {
+	return toolCallEntries(message).map(entry => entry.signature);
 }
 
 function textOf(message: AgentMessage): string {
@@ -109,19 +118,32 @@ function overlap(left: ReadonlySet<string>, right: ReadonlySet<string>): number 
 export function detectBitchSlap(state: BitchSlapState): BitchSlapDecision {
 	const assistants = state.messages.filter(message => message.role === "assistant").slice(-LOOP_WINDOW);
 
-	const toolCounts = new Map<string, number>();
+	// Results are keyed by call id so a repeated call can be judged by what it produced.
+	const resultsById = new Map<string, string>();
+	for (const message of state.messages) {
+		if (message.role !== "toolResult") continue;
+		const id = (message as { toolCallId?: unknown }).toolCallId;
+		if (typeof id === "string") resultsById.set(id, textOf(message));
+	}
+	const toolCounts = new Map<string, string[]>();
 	for (const message of assistants) {
-		for (const signature of toolSignatures(message)) {
-			toolCounts.set(signature, (toolCounts.get(signature) ?? 0) + 1);
+		for (const entry of toolCallEntries(message)) {
+			const ids = toolCounts.get(entry.signature);
+			if (ids === undefined) toolCounts.set(entry.signature, [entry.id ?? ""]);
+			else ids.push(entry.id ?? "");
 		}
 	}
-	for (const [signature, count] of toolCounts) {
-		if (count < LOOP_TOOL_REPEATS) continue;
+	for (const [signature, ids] of toolCounts) {
+		if (ids.length < LOOP_TOOL_REPEATS) continue;
+		// The same call that produced a different answer each time is progress: the
+		// caller changed the world between calls (emit → edit → emit), so nothing is stuck.
+		const outcomes = ids.map(id => resultsById.get(id)).filter((text): text is string => text !== undefined);
+		if (new Set(outcomes).size > 1) continue;
 		const tool = signature.slice(0, signature.indexOf(":"));
 		return {
 			verdict: "bitchslapping",
 			reason: "looping",
-			detail: `you called \`${tool}\` ${count} times with the same arguments in the last ${assistants.length} turns`,
+			detail: `you called \`${tool}\` ${ids.length} times with the same arguments in the last ${assistants.length} turns`,
 			signature: `loop:tool:${signature}`,
 		};
 	}
@@ -183,6 +205,7 @@ export class BitchSlapWatchdog {
 	#signature: string | undefined;
 	#stuck = false;
 	#slaps = 0;
+	#assistantsAtSlap = 0;
 
 	/** Panel readout: the last evaluation's verdict, held until the next tick. */
 	verdict(): BitchSlapVerdict {
@@ -196,15 +219,27 @@ export class BitchSlapWatchdog {
 		if (!this.#stuck) {
 			this.#signature = undefined;
 			this.#slaps = 0;
+			this.#assistantsAtSlap = 0;
 			return { slap: false };
 		}
 		if (decision.signature !== this.#signature) {
 			this.#signature = decision.signature;
 			this.#slaps = 0;
+			this.#assistantsAtSlap = 0;
 		}
+		// A steer aborts the call in flight. Interrupting a long generation to say
+		// "you are stuck" cancels real work and arrives after the decision it judges;
+		// the idle branch delivers the same corrective at the turn boundary.
+		if (state.isStreaming) return { slap: false };
 		if (this.#slaps >= SLAPS_PER_STATE) return { slap: false };
+		const hard = this.#slaps > 0;
+		// A hard slap claims the model ignored the first one. It may only say that after
+		// the model has actually taken a turn; two ticks while one generation is still
+		// streaming are not two refusals.
+		const assistants = state.messages.filter(message => message.role === "assistant").length;
+		if (hard && assistants <= this.#assistantsAtSlap) return { slap: false };
+		if (!hard) this.#assistantsAtSlap = assistants;
 		this.#slaps++;
-		const hard = this.#slaps > 1;
 		const tasks =
 			state.openTasks !== undefined && state.openTasks.length > 0
 				? state.openTasks

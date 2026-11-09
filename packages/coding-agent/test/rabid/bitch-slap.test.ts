@@ -31,6 +31,17 @@ function assistant(
 	} as unknown as AgentMessage;
 }
 
+function toolResult(toolCallId: string, text: string): AgentMessage {
+	return {
+		role: "toolResult",
+		toolCallId,
+		toolName: "bash",
+		content: [{ type: "text", text }],
+		isError: false,
+		timestamp: NOW,
+	} as unknown as AgentMessage;
+}
+
 function state(overrides: Partial<BitchSlapState> = {}): BitchSlapState {
 	return {
 		messages: [],
@@ -82,6 +93,22 @@ describe("detectBitchSlap", () => {
 		});
 	});
 
+	it("does not slap a repeated call whose result changed", () => {
+		const messages = [1, 2, 3].flatMap(index => [
+			assistant(NOW - 90_000 + index * 1_000, [toolCall("write", { op: "emit" }, `call-${index}`)]),
+			toolResult(`call-${index}`, `wrote ${index * 2} parts`),
+		]);
+		expect(detectBitchSlap(state({ messages, isStreaming: true, incompleteTasks: 3 })).verdict).toBe("nah");
+	});
+
+	it("slaps a repeated call whose result never changed", () => {
+		const messages = [1, 2, 3].flatMap(index => [
+			assistant(NOW - 90_000 + index * 1_000, [toolCall("bash", { command: "ls" }, `call-${index}`)]),
+			toolResult(`call-${index}`, "same listing"),
+		]);
+		expect(detectBitchSlap(state({ messages })).verdict).toBe("bitchslapping");
+	});
+
 	it("slaps an answer repeated verbatim", () => {
 		const text = "I keep re-reading the same file. Let me stop and think about what I know. ".repeat(3);
 		const messages = [
@@ -130,32 +157,45 @@ describe("detectBitchSlap", () => {
 });
 
 describe("BitchSlapWatchdog", () => {
-	it("slaps a stuck state soft, then hard, then stays silent", () => {
-		const messages = [assistant(NOW - BITCH_SLAP_INTERVAL_MS - 1_000, [{ type: "text", text: "paused" }], "stop")];
+	it("slaps a stuck loop soft, then hard only after the model takes another turn", () => {
+		const calls = [1, 2, 3].map(index =>
+			assistant(NOW - 90_000 + index * 1_000, [toolCall("bash", { command: "probe" }, `call-${index}`)]),
+		);
 		const watchdog = new BitchSlapWatchdog();
 		const openTasks = ["II. Parser: fix the record offset"];
 
-		const first = watchdog.evaluate(state({ messages, incompleteTasks: 3, openTasks }));
+		const first = watchdog.evaluate(state({ messages: calls, incompleteTasks: 3, openTasks }));
 		expect(first.slap).toBe(true);
 		expect(first.hard).toBe(false);
 		expect(first.text).toContain("bitch_slap");
 		expect(first.text).not.toContain("bitch_slap_hard");
 		expect(watchdog.verdict()).toBe("bitchslapping");
 
-		// Same stuck state on the next tick: escalate, and name the work.
-		const second = watchdog.evaluate(state({ messages, incompleteTasks: 3, openTasks }));
+		// Still the same generation: no second slap claiming the first was ignored.
+		expect(watchdog.evaluate(state({ messages: calls, incompleteTasks: 3, openTasks })).slap).toBe(false);
+
+		// The model has taken another turn and repeated the call: escalate, and name the work.
+		const repeated = [...calls, assistant(NOW - 1_000, [toolCall("bash", { command: "probe" }, "call-4")])];
+		const second = watchdog.evaluate(state({ messages: repeated, incompleteTasks: 3, openTasks }));
 		expect(second.slap).toBe(true);
 		expect(second.hard).toBe(true);
 		expect(second.text).toContain("bitch_slap_hard");
 		expect(second.text).toContain("II. Parser: fix the record offset");
 
 		// Two slaps per state, then silence until the transcript moves.
-		expect(watchdog.evaluate(state({ messages, incompleteTasks: 3, openTasks })).slap).toBe(false);
+		expect(watchdog.evaluate(state({ messages: repeated, incompleteTasks: 3, openTasks })).slap).toBe(false);
 		expect(watchdog.verdict()).toBe("bitchslapping");
+	});
 
-		const moved = [...messages, assistant(NOW - 1_000, [toolCall("bash", { command: "ls" })])];
-		expect(watchdog.evaluate(state({ messages: moved, incompleteTasks: 3 })).slap).toBe(false);
-		expect(watchdog.verdict()).toBe("nah");
+	it("does not interrupt a turn that is still streaming", () => {
+		const calls = [1, 2, 3].map(index =>
+			assistant(NOW - 90_000 + index * 1_000, [toolCall("bash", { command: "probe" }, `call-${index}`)]),
+		);
+		const watchdog = new BitchSlapWatchdog();
+		expect(watchdog.evaluate(state({ messages: calls, isStreaming: true, incompleteTasks: 3 })).slap).toBe(false);
+		expect(watchdog.verdict()).toBe("bitchslapping");
+		// The same state at the turn boundary is delivered.
+		expect(watchdog.evaluate(state({ messages: calls, incompleteTasks: 3 })).slap).toBe(true);
 	});
 
 	it("re-arms after the transcript moves on", () => {
