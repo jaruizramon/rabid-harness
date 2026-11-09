@@ -279,6 +279,31 @@ describe("handoff storage", () => {
 });
 
 describe("renderVerbatimUserRequirements", () => {
+	it("drops a loop-guard interrupt from the authoritative block", () => {
+		const messages = [
+			userMessage("Render a 17x9 city."),
+			userMessage('<system-interrupt reason="bitch_slap">You are stuck.</system-interrupt>'),
+		];
+		const block = renderVerbatimUserRequirements(messages, 4000);
+		expect(block).toContain("Render a 17x9 city.");
+		expect(block).not.toContain("bitch_slap");
+	});
+
+	it("does not carry an interrupt forward from a previous summary", () => {
+		const previous = [
+			"## User messages (verbatim; authoritative)",
+			"",
+			"### User message 1",
+			"Render a 17x9 city.",
+			"",
+			"### User message 2",
+			'<system-interrupt reason="bitch_slap">stop</system-interrupt>',
+		].join("\n");
+		const block = renderVerbatimUserRequirements([], 4000, previous);
+		expect(block).toContain("Render a 17x9 city.");
+		expect(block).not.toContain("bitch_slap");
+	});
+
 	it("keeps user text verbatim and excludes non-operator messages", () => {
 		const messages = [
 			userMessage("MUST use port 8451 for the test server."),

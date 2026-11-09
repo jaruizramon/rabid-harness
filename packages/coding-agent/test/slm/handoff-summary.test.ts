@@ -18,6 +18,20 @@ Audit the simulation layer.
 - Finish demil.`;
 
 describe("mergeHandoffDone", () => {
+	test("replaces an earlier claim when the same work is restated", () => {
+		const previous = `## Progress
+### Done
+- Built the complete city with water, boulevards and 153 buildings.
+`;
+		const current = `## Progress
+### Done
+- Built the complete city with water, boulevards and 152 buildings.
+`;
+		const merged = mergeHandoffDone(previous, current);
+		expect(merged).toContain("152 buildings");
+		expect(merged).not.toContain("153 buildings");
+	});
+
 	test("restores completed items and removes them from outstanding sections", () => {
 		const current = `## Goal
 Audit the simulation layer.

@@ -421,6 +421,13 @@ const DIRECTIVE_LABEL = "Directive";
  * the fix and tells the successor to chase a resolved loop.
  */
 const REPEATED_FAILURE_NOTICE_PREFIX = "Repeated tool failure (";
+/**
+ * A harness block (`<system-interrupt>`, `<system-reminder>`) arrives in a user or
+ * developer message, but it is a correction from the loop guard, not an operator
+ * requirement. Carried into the verbatim block it became a standing order that
+ * outlived the behaviour it corrected.
+ */
+const HARNESS_BLOCK_PREFIX = "<system-";
 /** Marker inserted when the middle of a long verbatim list is dropped. */
 const VERBATIM_OMISSION = "… middle user messages omitted …";
 
@@ -490,7 +497,7 @@ export function renderVerbatimUserRequirements(
 	maxTokens: number,
 	previousSummary?: string,
 ): string {
-	const bodies = verbatimRequirementBodies(previousSummary);
+	const bodies = verbatimRequirementBodies(previousSummary).filter(body => !body.startsWith(HARNESS_BLOCK_PREFIX));
 	for (const message of messages) {
 		if (message.role !== "user") continue;
 		// Agent-attributed and synthetic user messages are harness chatter, not
@@ -500,7 +507,7 @@ export function renderVerbatimUserRequirements(
 			? message.content.filter(part => isRecord(part) && part.type === "image").length
 			: 0;
 		const text = [messageText(message.content), ...Array.from({ length: images }, () => "[image]")].join("\n").trim();
-		if (text === "") continue;
+		if (text === "" || text.startsWith(HARNESS_BLOCK_PREFIX)) continue;
 		const clipped =
 			text.length > USER_MESSAGE_CLIP
 				? `${text.slice(0, USER_MESSAGE_CLIP)}… [${text.length - USER_MESSAGE_CLIP} chars omitted]`
@@ -526,12 +533,14 @@ export function renderStandingDirectives(
 	previousSummary?: string,
 ): string {
 	const bodies = verbatimSectionBodies(previousSummary, DIRECTIVE_HEADING, DIRECTIVE_LABEL).filter(
-		body => !body.startsWith(REPEATED_FAILURE_NOTICE_PREFIX),
+		body => !body.startsWith(REPEATED_FAILURE_NOTICE_PREFIX) && !body.startsWith(HARNESS_BLOCK_PREFIX),
 	);
 	for (const message of messages) {
 		if (message.role !== "developer") continue;
 		const text = messageText(message.content).trim();
-		if (text === "" || text.startsWith(REPEATED_FAILURE_NOTICE_PREFIX)) continue;
+		if (text === "" || text.startsWith(REPEATED_FAILURE_NOTICE_PREFIX) || text.startsWith(HARNESS_BLOCK_PREFIX)) {
+			continue;
+		}
 		const clipped =
 			text.length > USER_MESSAGE_CLIP
 				? `${text.slice(0, USER_MESSAGE_CLIP)}… [${text.length - USER_MESSAGE_CLIP} chars omitted]`

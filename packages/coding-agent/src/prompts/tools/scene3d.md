@@ -118,7 +118,9 @@ must be attached with `on`, or `emit` refuses the scene.
 `wrote N parts to <path>`. Never tell the user a file was written unless a tool returned that
 line, and never report a path you produced yourself.
 
-`emit` refuses a scene with **floating parts**. `view` prints the scratchpad; `reset` clears it.
+`emit` refuses a scene with **floating parts**. `view` prints a compact state summary (parts by kind,
+bounds, last emit) and `view` with `tag` lists the parts under that prefix; `reset` clears the
+scratchpad.
 `emit` with `preview: true` returns both verification images; if the preview is unavailable it
 says so, and it never fails the write.
 
@@ -137,6 +139,8 @@ Rules the tool enforces, so plan around them:
   width), because a cornice is a ledge, not a roof.
 - `mast` width is capped at 35% of its host width — a mast is thin.
 - Window grids are capped at 600 cells.
+- A field the schema does not declare is rejected by name (for example `d_z` → "did you mean `z`?").
+  Nothing is silently dropped: placement comes from `x`, `y`, `z` and the size from `w`, `h`, `d`.
 - `color` is a hex colour: `#rrggbb` or `#rgb`. A `0x…` string is normalised; anything else is
   rejected, because three.js renders an unparseable colour as plain white without failing.
 - `validate` reports `duplicate` (two parts at the same coordinates) and `overlap` (two masses in

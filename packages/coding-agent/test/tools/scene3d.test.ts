@@ -675,6 +675,40 @@ describe("scene3d", () => {
 		expect(check.text).toContain("no structural problems");
 	});
 
+	it("rejects a field the schema never declared", async () => {
+		const tool = makeTool();
+		const top = await run(tool, { op: "part", tag: "a", w: 2, h: 2, d: 2, d_z: 5 });
+		expect(top.isError).toBe(true);
+		expect(top.text).toContain("unknown field");
+		expect(top.text).toContain('did you mean "z"');
+
+		const nested = await run(tool, {
+			op: "part",
+			parts: [{ tag: "b", w: 2, h: 2, d: 2, d_z: 5 }],
+		});
+		expect(nested.isError).toBe(true);
+		expect(nested.text).toContain("parts[0]");
+		expect((nested.details?.parts ?? []).length).toBe(0);
+	});
+
+	it("reports compact state and the last emit", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "city", blocks: 2, seed: 1 });
+		const view = await run(tool, { op: "view" });
+		expect(view.text).toContain("parts");
+		expect(view.text).toContain("not emitted yet");
+		expect(view.text.split("\n").length).toBeLessThan(6);
+
+		const path = `/tmp/view-${process.pid}.html`;
+		await run(tool, { op: "emit", path });
+		const after = await run(tool, { op: "view" });
+		expect(after.text).toContain(path);
+
+		const tagged = await run(tool, { op: "view", tag: "city_block_0_0" });
+		expect(tagged.text).toContain("city_block_0_0");
+		await Bun.write(path, "");
+	});
+
 	it("normalises a 0x colour and rejects a colour three.js would render white", async () => {
 		const tool = makeTool();
 		const ok = await run(tool, {

@@ -191,6 +191,37 @@ const scene3dSchema = type({
 
 type Scene3DParams = typeof scene3dSchema.infer;
 
+/**
+ * Declared field names. ArkType passes unknown keys through, so a stray `d_z`
+ * used to be dropped without an error and the part landed at z=0 — 153 buildings
+ * on one line. Rejecting the key is the only honest answer.
+ */
+const SCHEMA_KEYS: ReadonlySet<string> = new Set(
+	Object.keys(
+		(scene3dSchema as unknown as { toJsonSchema(): { properties?: Record<string, unknown> } }).toJsonSchema()
+			.properties ?? {},
+	),
+);
+const PART_KEYS: ReadonlySet<string> = new Set(
+	Object.keys(
+		(PartSpec as unknown as { toJsonSchema(): { properties?: Record<string, unknown> } }).toJsonSchema().properties ??
+			{},
+	),
+);
+
+/** Reject a field the schema never declared, naming the closest declared one. */
+function rejectUnknownFields(value: Record<string, unknown>, known: ReadonlySet<string>, where: string): void {
+	const unknown = Object.keys(value).filter(key => !known.has(key));
+	if (unknown.length === 0) return;
+	const describe = (key: string): string => {
+		const suffix = [...known].filter(candidate => key.endsWith(candidate)).sort((a, b) => b.length - a.length)[0];
+		const prefix = [...known].filter(candidate => key.startsWith(candidate)).sort((a, b) => b.length - a.length)[0];
+		const near = suffix ?? prefix;
+		return near === undefined ? `"${key}"` : `"${key}" (did you mean "${near}"?)`;
+	};
+	throw new Error(`${where}: unknown field${unknown.length === 1 ? "" : "s"} ${unknown.map(describe).join(", ")}`);
+}
+
 export interface Scene3DPart {
 	readonly tag: string;
 	readonly shape: "box" | "cylinder" | "sphere" | "capsule" | "cone" | "frustum" | "chamfered" | "wedge";
@@ -254,6 +285,8 @@ interface SceneState {
 	style?: ResolvedStyle;
 	/** scene part ceiling; `city` raises it for a large grid */
 	limit: number;
+	/** the file `emit` last wrote, so `view` can report real state after a compaction */
+	lastEmit?: { path: string; parts: number };
 }
 
 const SCENES = new WeakMap<ToolSession, SceneState>();
@@ -1597,6 +1630,7 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 		const lines: string[] = [];
 		for (const [index, spec] of params.parts.entries()) {
 			try {
+				rejectUnknownFields(spec as Record<string, unknown>, PART_KEYS, `parts[${index}]`);
 				lines.push(addPart(state, { ...params, parts: undefined, ...spec } as Scene3DParams));
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
@@ -2575,16 +2609,70 @@ function frameCamera(parts: readonly Scene3DPart[]): [number, number, number] {
 	return eye;
 }
 
-function summarise(state: SceneState): string {
-	if (state.parts.length === 0) return "scene3d: the scratchpad is empty";
-	const lines = state.parts.map(part => {
-		const detail = part.detail ? `  windows ${part.detail.rows}x${part.detail.cols}` : "";
-		return (
-			`${part.tag}  ${part.shape}  x=${part.x.toFixed(1)} y=${part.y.toFixed(1)} z=${part.z.toFixed(1)}` +
-			`  w=${part.w.toFixed(1)} h=${part.h.toFixed(1)} d=${part.d.toFixed(1)}  ${part.material}${detail}`
-		);
-	});
-	return [`scene3d: ${state.parts.length} parts`, ...lines].join("\n");
+function partKind(part: Scene3DPart): string {
+	const tag = part.tag;
+	if (/_tier\d+$|_base$|_cap$|_spire$/.test(tag)) return "buildings";
+	if (/_block_\d+_\d+$/.test(tag)) return "blocks";
+	if (tag.endsWith("_park")) return "parks";
+	if (/_street_(ew|ns)_\d+$/.test(tag)) return "streets";
+	if (tag.endsWith("_lamp")) return "lamps";
+	if (/_tree$|_tree_/.test(tag)) return "trees";
+	if (/_bench_/.test(tag)) return "benches";
+	if (/_path_/.test(tag)) return "paths";
+	if (/^b_|_b_/.test(tag)) return "house parts";
+	if (/^figure|_figure_/.test(tag)) return "figure parts";
+	return "other";
+}
+
+/**
+ * Compact scene state: counts, bounds and the last emit. A full listing is
+ * thousands of lines and ends up as the largest block in the next summary, so
+ * the default answers "what is in here?" without spending the context. A tag
+ * prefix asks for the matching parts.
+ */
+function summarise(state: SceneState, filter: string | undefined): string {
+	if (state.parts.length === 0) {
+		return "scene3d: the scratchpad is empty" + (state.lastEmit ? `; last emit ${state.lastEmit.path}` : "");
+	}
+	const prefix = filter?.trim();
+	if (prefix !== undefined && prefix.length > 0) {
+		const matches = state.parts.filter(part => part.tag.startsWith(prefix));
+		if (matches.length === 0) return `scene3d: no part tag starts with "${prefix}"`;
+		const lines = matches.slice(0, 40).map(part => {
+			const detail = part.detail ? `  windows ${part.detail.rows}x${part.detail.cols}` : "";
+			return (
+				`${part.tag}  ${part.shape}  x=${part.x.toFixed(1)} y=${part.y.toFixed(1)} z=${part.z.toFixed(1)}` +
+				`  w=${part.w.toFixed(1)} h=${part.h.toFixed(1)} d=${part.d.toFixed(1)}  ${part.material}${detail}`
+			);
+		});
+		if (matches.length > lines.length) lines.push(`… ${matches.length - lines.length} more`);
+		return [`scene3d: ${matches.length} part(s) under "${prefix}"`, ...lines].join("\n");
+	}
+	const counts = new Map<string, number>();
+	let minX = Infinity,
+		maxX = -Infinity,
+		minY = Infinity,
+		maxY = -Infinity,
+		minZ = Infinity,
+		maxZ = -Infinity;
+	for (const part of state.parts) {
+		const kind = partKind(part);
+		counts.set(kind, (counts.get(kind) ?? 0) + 1);
+		minX = Math.min(minX, part.x - part.w / 2);
+		maxX = Math.max(maxX, part.x + part.w / 2);
+		minY = Math.min(minY, part.y);
+		maxY = Math.max(maxY, part.y + part.h);
+		minZ = Math.min(minZ, part.z - part.d / 2);
+		maxZ = Math.max(maxZ, part.z + part.d / 2);
+	}
+	const kinds = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([kind, count]) => `${kind} ${count}`);
+	return [
+		`scene3d: ${state.parts.length} parts · ${(maxY - minY).toFixed(1)} tall · ` +
+			`x ${minX.toFixed(0)}..${maxX.toFixed(0)} y ${minY.toFixed(1)}..${maxY.toFixed(1)} z ${minZ.toFixed(0)}..${maxZ.toFixed(0)}`,
+		`  ${kinds.join(", ")}`,
+		state.lastEmit ? `  last emit: ${state.lastEmit.path} (${state.lastEmit.parts} parts)` : "  not emitted yet",
+		'  view with tag="<prefix>" lists matching parts',
+	].join("\n");
 }
 
 /** Cheap syntax validation of the generated scene script; returns an error string or null. */
@@ -3150,6 +3238,7 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 	): Promise<AgentToolResult<Scene3DDetails>> {
 		const state = stateFor(this.session);
 		try {
+			rejectUnknownFields(params as Record<string, unknown>, SCHEMA_KEYS, `scene3d op=${String(params.op)}`);
 			let text: string;
 			switch (params.op) {
 				case "city":
@@ -3189,7 +3278,7 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 					text = addPart(state, params);
 					break;
 				case "view":
-					text = summarise(state);
+					text = summarise(state, params.tag);
 					break;
 				case "validate": {
 					const problems = validateScene(state.parts);
@@ -3210,6 +3299,7 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 				case "reset":
 					state.parts = [];
 					state.limit = MAX_PARTS;
+					state.lastEmit = undefined;
 					text = "scene3d: scratchpad cleared";
 					break;
 				case "emit": {
@@ -3248,6 +3338,7 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 						throw new Error(`generated scene script does not parse: ${syntaxError}`);
 					}
 					await Bun.write(path, source);
+					state.lastEmit = { path, parts: state.parts.length };
 					text =
 						`scene3d: wrote ${state.parts.length} parts to ${path}` +
 						(problems.length > 0

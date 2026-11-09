@@ -14,6 +14,8 @@
  */
 
 const DONE = "### Done";
+/** A ledger that grows without bound crowds out the work it describes. */
+const MAX_DONE_ITEMS = 14;
 const IN_PROGRESS = "### In progress";
 const PENDING = "### Pending";
 
@@ -43,6 +45,17 @@ function ledgerKey(text: string): string {
 		.replace(/^(reviewed|reviewing|verified|verifying|confirmed|confirming|checked|checking)\s+/, "")
 		.replace(/[.;:,]+$/, "")
 		.trim();
+}
+
+/** Share of the shorter line's words that also appear in the longer one. */
+function ledgerOverlap(a: string, b: string): number {
+	const words = (text: string) => new Set(text.toLowerCase().match(/[a-z0-9]+/g) ?? []);
+	const left = words(a);
+	const right = words(b);
+	if (left.size === 0 || right.size === 0) return 0;
+	let shared = 0;
+	for (const word of left) if (right.has(word)) shared++;
+	return shared / Math.min(left.size, right.size);
 }
 
 function sectionBullets(text: string, heading: string): string[] {
@@ -102,10 +115,20 @@ export function mergeHandoffDone(previous: string | undefined, current: string):
 	const done = new Set<string>();
 	for (const bullet of [...previousDone, ...sectionBullets(current, DONE)]) {
 		const key = ledgerKey(bullet);
-		if (key === "" || done.has(key)) continue;
+		if (key === "") continue;
+		// the same work restated: the newer wording wins, so a rebuild supersedes the
+		// claim it replaced instead of leaving both "153 buildings" and "152 buildings"
+		const at = merged.findIndex(existing => ledgerKey(existing) === key || ledgerOverlap(existing, bullet) >= 0.7);
+		if (at >= 0) {
+			done.add(ledgerKey(merged[at]!));
+			done.add(key);
+			merged[at] = bullet;
+			continue;
+		}
 		done.add(key);
 		merged.push(bullet);
 	}
+	if (merged.length > MAX_DONE_ITEMS) merged.splice(0, merged.length - MAX_DONE_ITEMS);
 
 	let lines = current.split("\n");
 	lines = replaceSection(lines, DONE, merged);
