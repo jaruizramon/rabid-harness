@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added the `rag` tool: one call returns an index of the local knowledge base for a topic — collections, hit ids, titles and one-line snippets — and `id` opens a single chunk. Read-only and offline, essential (always loaded), with the corpus path and build command reported when the index is missing. `docs/tools/rag.md` documents it; `docs/tools/scene3d.md` fills the missing page that the docs-coverage test already required.
 - The system prompt carries a UI craft section for anything a person looks at: the generated-look tells (gradient/glow, a card around every paragraph, emoji icons, builder watermarks), tokens before components, the six states every data surface ships, authorization per record, no silent success, double-submit and conflict handling, the accessibility minimum, and "done means seen" (run it and look).
 - `scene3d` `part` shape `dome`: a solid of revolution from a named profile (`onion`, `bell`, `hemisphere`, `ogee`, `pointed`), closed at the base and scaled to `w` × `h`. A bulbous dome is now real geometry instead of a frustum taper the model had to apologise for.
 - `scene3d` `carve` punches a real rectangular opening through a box (`side`, `width`, `height`, `bottom`, optional `depth` for a blind niche): the host is replaced by the wall around the hole, and pieces above grade attach to the wall they touch. `slice` turns a box into a `wedge` ramp (`side`, `drop` or `angle`), and `curve` lays an arc of segments (`segments`, `radius`, `sweep`, `start`) for curved kerbs, roads and terraces.

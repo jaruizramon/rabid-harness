@@ -48,6 +48,7 @@ import { AstEditTool } from "./ast-edit";
 import { AstGrepTool } from "./ast-grep";
 import { BashTool } from "./bash";
 import { CalculateTool } from "./calculate";
+import { RagTool } from "./rag";
 import { Scene3DTool } from "./scene3d";
 import { DepsTool } from "./deps";
 import { LayaTool } from "./laya";
@@ -552,6 +553,7 @@ export const BUILTIN_TOOLS: Record<BuiltinToolName, ToolFactory> = {
 	security_scan: s => new SecurityScanTool(s),
 	bash: s => new BashTool(s),
 	calculate: () => new CalculateTool(),
+	rag: () => new RagTool(),
 	scene3d: s => new Scene3DTool(s),
 	deps: s => new DepsTool(s),
 	laya: s => new LayaTool(s),

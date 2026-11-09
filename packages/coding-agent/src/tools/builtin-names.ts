@@ -2,6 +2,7 @@ export const BUILTIN_TOOL_NAMES = [
 	"read",
 	"bash",
 	"calculate",
+	"rag",
 	"scene3d",
 	"deps",
 	"laya",

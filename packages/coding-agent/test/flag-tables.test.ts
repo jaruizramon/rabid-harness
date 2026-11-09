@@ -116,10 +116,19 @@ describe("--tools discovered-registry validation", () => {
 
 	it("lists the built-in catalog the --tools filter kept out of the registry, plus registered extras", () => {
 		// With `--tools python` the registry holds only always-on/custom tools, so
-		// the listing must not be limited to that filtered set.
-		expect(() => validateToolNames(["python"], ["goal", "custom_tool"])).toThrow(
-			/Built-in tools: read, bash, edit,.*\. Other registered tools: goal, custom_tool\./,
-		);
+		// the listing must not be limited to that filtered set. The order inside each
+		// list is the registry's business, not this message's contract.
+		const message = (() => {
+			try {
+				validateToolNames(["python"], ["goal", "custom_tool"]);
+				return "";
+			} catch (error) {
+				return error instanceof Error ? error.message : String(error);
+			}
+		})();
+		expect(message).toContain("Unknown tool in --tools: python.");
+		expect(message).toMatch(/Built-in tools: .*\bread\b.*\bbash\b.*\bedit\b/);
+		expect(message).toContain("Other registered tools: goal, custom_tool.");
 	});
 
 	it("reports an unregistered built-in as unavailable, not unknown", () => {
