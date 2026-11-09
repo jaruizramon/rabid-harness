@@ -209,6 +209,133 @@ const PART_KEYS: ReadonlySet<string> = new Set(
 	),
 );
 
+/**
+ * Fields each op actually reads. A declared field can still be wrong for the op
+ * (`width` belongs to a door, not to a city grid), and ignoring it silently
+ * builds the default instead of what was asked for.
+ */
+const OP_FIELDS: Record<string, ReadonlySet<string>> = {
+	city: new Set([
+		"op",
+		"tag",
+		"x",
+		"z",
+		"blocks",
+		"blocksX",
+		"blocksZ",
+		"blockSize",
+		"streetWidth",
+		"seed",
+		"parks",
+		"density",
+		"detail",
+	]),
+	massing: new Set([
+		"op",
+		"tag",
+		"x",
+		"z",
+		"rotY",
+		"style",
+		"tiers",
+		"taper",
+		"planRatio",
+		"corners",
+		"crown",
+		"base",
+		"baseWidth",
+		"totalHeight",
+		"material",
+		"detail",
+	]),
+	building: new Set([
+		"op",
+		"tag",
+		"x",
+		"z",
+		"rotY",
+		"w",
+		"d",
+		"storeys",
+		"storeyHeight",
+		"wallThickness",
+		"cutaway",
+		"roof",
+		"stairs",
+		"windowSpacing",
+		"bays",
+		"style",
+		"detail",
+		"material",
+		"height",
+		"base",
+		"tiers",
+	]),
+	figure: new Set(["op", "tag", "x", "z", "rotY", "height", "build", "fingers", "face"]),
+	part: new Set([
+		"op",
+		"tag",
+		"shape",
+		"w",
+		"h",
+		"d",
+		"x",
+		"y",
+		"z",
+		"on",
+		"mount",
+		"align",
+		"at",
+		"material",
+		"color",
+		"topWidth",
+		"sides",
+		"high",
+		"lift",
+		"rotX",
+		"rotY",
+		"rotZ",
+		"parts",
+	]),
+	windows: new Set(["op", "on", "rows", "cols"]),
+	cornice: new Set(["op", "on", "height", "overhang", "material"]),
+	door: new Set(["op", "on", "width", "height", "color"]),
+	mast: new Set(["op", "on", "height", "width", "material"]),
+	carve: new Set(["op", "on", "side", "width", "height", "bottom", "depth"]),
+	slice: new Set(["op", "on", "side", "drop", "angle"]),
+	curve: new Set([
+		"op",
+		"tag",
+		"x",
+		"y",
+		"z",
+		"segments",
+		"radius",
+		"sweep",
+		"start",
+		"w",
+		"h",
+		"d",
+		"material",
+		"color",
+	]),
+	emit: new Set(["op", "path", "preview"]),
+	view: new Set(["op", "tag"]),
+	validate: new Set(["op"]),
+	reset: new Set(["op"]),
+};
+
+/** Reject a declared field that this op does not read, naming what the op takes. */
+function rejectInapplicableFields(value: Record<string, unknown>, allowed: ReadonlySet<string>, op: string): void {
+	const extra = Object.keys(value).filter(key => !allowed.has(key));
+	if (extra.length === 0) return;
+	const valid = [...allowed].filter(key => key !== "op" && value[key] === undefined);
+	throw new Error(
+		`op=${op}: field${extra.length === 1 ? "" : "s"} ${extra.map(key => `"${key}"`).join(", ")} ` +
+			`${extra.length === 1 ? "does" : "do"} not apply; this op takes ${valid.join(", ")}`,
+	);
+}
+
 /** Reject a field the schema never declared, naming the closest declared one. */
 function rejectUnknownFields(value: Record<string, unknown>, known: ReadonlySet<string>, where: string): void {
 	const unknown = Object.keys(value).filter(key => !known.has(key));
@@ -3239,6 +3366,10 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 		const state = stateFor(this.session);
 		try {
 			rejectUnknownFields(params as Record<string, unknown>, SCHEMA_KEYS, `scene3d op=${String(params.op)}`);
+			const allowed = OP_FIELDS[params.op];
+			if (allowed !== undefined) {
+				rejectInapplicableFields(params as Record<string, unknown>, allowed, params.op);
+			}
 			let text: string;
 			switch (params.op) {
 				case "city":

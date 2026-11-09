@@ -691,6 +691,16 @@ describe("scene3d", () => {
 		expect((nested.details?.parts ?? []).length).toBe(0);
 	});
 
+	it("rejects a declared field that does not belong to the op", async () => {
+		const tool = makeTool();
+		const res = await run(tool, { op: "city", width: 17, depth: 9 });
+		expect(res.isError).toBe(true);
+		expect(res.text).toContain("do not apply");
+		expect(res.text).toContain("blocksX");
+		const ok = await run(tool, { op: "city", blocksX: 5, blocksZ: 2 });
+		expect(ok.isError).toBe(false);
+	});
+
 	it("reports compact state and the last emit", async () => {
 		const tool = makeTool();
 		await run(tool, { op: "city", blocks: 2, seed: 1 });

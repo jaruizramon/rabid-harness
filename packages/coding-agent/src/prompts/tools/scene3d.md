@@ -141,6 +141,8 @@ Rules the tool enforces, so plan around them:
 - Window grids are capped at 600 cells.
 - A field the schema does not declare is rejected by name (for example `d_z` → "did you mean `z`?").
   Nothing is silently dropped: placement comes from `x`, `y`, `z` and the size from `w`, `h`, `d`.
+- A declared field that this op does not read is rejected too, with the list of fields the op takes:
+  `city` takes `blocksX`/`blocksZ` (or `blocks`), not `width`/`depth`; `part` takes `w`/`h`/`d`.
 - `color` is a hex colour: `#rrggbb` or `#rgb`. A `0x…` string is normalised; anything else is
   rejected, because three.js renders an unparseable colour as plain white without failing.
 - `validate` reports `duplicate` (two parts at the same coordinates) and `overlap` (two masses in

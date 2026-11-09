@@ -16,7 +16,7 @@
 
 ### Fixed
 
-- `scene3d` rejects an undeclared argument by name (`d_z` → "did you mean `z`?"). ArkType passed unknown keys through, so a batch with 153 `d_z` fields was accepted and every building landed at z=0 while the model believed the tool had rejected it.
+- `scene3d` rejects an undeclared argument by name (`d_z` → "did you mean `z`?") and rejects a declared field the op does not read (`city` given `width`/`depth` now names `blocksX`/`blocksZ`). ArkType passed unknown keys through, so a batch with 153 `d_z` fields was accepted and every building landed at z=0 while the model believed the tool had rejected it.
 - `scene3d` `view` is a compact state report — counts by kind, bounds, and the last emitted file — instead of one line per part; `view` with `tag` lists the matching parts. A 1,400-part scene no longer becomes the largest block in the next compaction summary.
 - The SLM handoff drops `<system-interrupt>`/`<system-reminder>` blocks from the verbatim user-requirement section: a loop-guard correction used to be replayed as a standing order that outlived the behaviour it corrected.
 - The handoff Done ledger replaces a restated item with the newer wording instead of keeping both (a rebuild no longer leaves "153 buildings" and "152 buildings" side by side) and is capped so it cannot crowd out the work it describes.
