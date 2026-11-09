@@ -18,18 +18,71 @@ import { prompt } from "@rabid/utils";
 
 import scene3dDescription from "../prompts/tools/scene3d.md" with { type: "text" };
 import type { ToolSession } from "../sdk";
+import { screenshotHtmlFile } from "./browser/screenshot-html";
+import {
+	type ResolvedStyle,
+	type StyleName,
+	STYLE_NAMES,
+	bayGrid,
+	isStyleName,
+	reliefDepth,
+	resolveStyle,
+} from "./scene3d-styles";
 
 const MAX_TIERS = 8;
-const MIN_TIERS = 3;
+const MIN_TIERS = 1;
 const MAX_CELLS = 600;
-const MAX_PARTS = 240;
+/**
+ * A generated city is hundreds of small parts, and the model never types them:
+ * the cap protects hand-built scenes from runaway batches, not the generator.
+ */
+const MAX_PARTS = 600;
+/** Block-grid limits for `city`; 8x8 already exceeds the part budget before furniture. */
+const MAX_BLOCKS = 8;
+/** Floor-to-floor used by the city generator: real mid-rise, and the facade pitch follows it. */
+const CITY_STOREY = 3.6;
+/**
+ * A slab laid on the ground is not floating: roads, sidewalks and plinths sit a
+ * few centimetres above y = 0 to avoid z-fighting with the renderer's ground
+ * plane. Anything within this many scene units of y = 0 counts as grounded.
+ */
+const GROUND_EPSILON = 0.5;
+/** A part named with `on` must touch its host this closely. */
+const CONTACT_EPSILON = 0.05;
+/** Cornice projection in metres; a 40% rule on a 200 m tower is a 10 m ledge. */
+const MAX_CORNICE_OVERHANG = 1.2;
 
 const Op = type(
-	'"massing" | "windows" | "cornice" | "door" | "mast" | "building" | "figure" | "part" | "view" | "validate" | "reset" | "emit"',
+	'"city" | "massing" | "windows" | "cornice" | "door" | "mast" | "carve" | "slice" | "curve" | "building" | "figure" | "part" | "view" | "validate" | "reset" | "emit"',
 );
 const Build = type('"slim" | "regular" | "heavy"');
-const Shape = type('"box" | "sphere" | "capsule" | "cone" | "frustum"');
+const Shape = type('"box" | "sphere" | "capsule" | "cone" | "frustum" | "wedge"');
 const Material = type('"stone" | "glass" | "metal" | "window" | "accent"');
+
+/** One entry of a batched `op: "part"` call. Same fields as a single part. */
+const PartSpec = type({
+	tag: type("string").describe("unique tag for this piece"),
+	"shape?": Shape,
+	"w?": type("number").describe("width (diameter for round shapes)"),
+	"h?": type("number").describe("height; sphere defaults to w"),
+	"d?": type("number").describe("depth/girth; round shapes default to w"),
+	"x?": type("number").describe("centre x"),
+	"y?": type("number").describe("bottom-face height"),
+	"z?": type("number").describe("centre z"),
+	"on?": type("string").describe("tag of the part this piece attaches to"),
+	"mount?": type('"top" | "bottom" | "left" | "right" | "front" | "back"'),
+	"align?": type('"center" | "bottom"'),
+	"at?": type("number"),
+	"material?": Material,
+	"color?": type("string"),
+	"topWidth?": type("number"),
+	"sides?": type("number"),
+	"high?": type('"front" | "back" | "left" | "right"'),
+	"lift?": type("number"),
+	"rotX?": type("number"),
+	"rotY?": type("number"),
+	"rotZ?": type("number"),
+});
 
 const scene3dSchema = type({
 	op: Op,
@@ -46,12 +99,36 @@ const scene3dSchema = type({
 	"bays?": type("number").describe("building: window bays per facade, overriding windowSpacing"),
 	"fingers?": type("boolean").describe("figure: emit phalanges (default true)"),
 	"face?": type("boolean").describe("figure: emit eyes, nose and ears (default true)"),
+	"blocks?": type("number").describe(`city: blocks per side, 1-${MAX_BLOCKS} (default 4)`),
+	"blockSize?": type("number").describe("city: block edge in scene units, 30-160 (default 70)"),
+	"streetWidth?": type("number").describe("city: street width in scene units, 8-40 (default 18)"),
+	"seed?": type("number").describe("city: layout seed; the same seed always builds the same city (default 1)"),
+	"parks?": type("number").describe("city: blocks turned into parks, default 1"),
+	"density?": type("number").describe("city: share of lots that carry a building, 0.2-1 (default 0.9)"),
 	"tiers?": type("number").describe(`stacked tiers, ${MIN_TIERS}-${MAX_TIERS}`),
+	"style?": type(
+		'"art-deco" | "beaux-arts" | "gothic" | "romanesque" | "victorian" | "brutalist" | "international" | "contemporary" | "vernacular" | "industrial" | "mediterranean" | "japanese"',
+	).describe(
+		`architectural style; sets tiers, taper, corners, crown, base, roof, opening rhythm and ornament. One of: ${STYLE_NAMES.join(", ")}`,
+	),
+	"planRatio?": type("number").describe("plan depth over plan width (massing), default 0.62"),
+	"corners?": type('"square" | "chamfer" | "round"').describe(
+		"massing: vertical edge treatment; a style overrides it",
+	),
+	"crown?": type('"flat" | "parapet" | "cornice" | "stepped" | "spire"').describe(
+		"massing: top treatment; a style overrides it",
+	),
+	"base?": type('"plain" | "plinth" | "arcade" | "shopfront" | "rusticated"').describe(
+		"massing: ground treatment; a style overrides it",
+	),
+	"sides?": type("number").describe("part: polygon sides for shape=frustum, 3-24 (8 makes a chamfered tower)"),
 	"baseWidth?": type("number").describe("width of the lowest tier, in scene units"),
 	"taper?": type("number").describe("width of each tier over the one below, 0.6-0.95"),
 	"totalHeight?": type("number").describe("height of the whole stack"),
 	"material?": Material.describe("surface family; accent uses `color`"),
-	"color?": type("string").describe("hex colour, used when material is accent"),
+	"color?": type("string").describe(
+		"hex colour (#rrggbb or #rgb), used when material is accent. A 0x-prefixed string is accepted and normalised; anything else is rejected",
+	),
 	"on?": type("string").describe("tag of the part this piece attaches to"),
 	"mount?": type('"top" | "bottom" | "left" | "right" | "front" | "back"').describe(
 		"which face of `on` this part attaches to (default top)",
@@ -60,25 +137,51 @@ const scene3dSchema = type({
 		"side mounts: anchor the part's centre (default) or its bottom face at `at`",
 	),
 	"at?": type("number").describe("0-1 position along that face; for left/right/front/back it is the height fraction"),
+	"side?": type('"front" | "back" | "left" | "right"').describe(
+		"carve: which vertical face of `on` the opening is cut into (default front)",
+	),
+	"bottom?": type("number").describe("carve: distance from the host's base to the opening's bottom (default 30%)"),
+	"high?": type('"front" | "back" | "left" | "right"').describe(
+		"wedge: side where the ramp is tallest (default front)",
+	),
+	"lift?": type("number").describe("wedge: height of the low edge above the part's base (default 0)"),
+	"drop?": type("number").describe("slice/curve: height lost across the ramp or the arc (default 25% of the height)"),
+	"angle?": type("number").describe("slice: descent in degrees instead of `drop`"),
+	"segments?": type("number").describe("curve: segments along the arc, 2-64"),
+	"radius?": type("number").describe("curve: radius of the arc"),
+	"sweep?": type("number").describe("curve: arc sweep in degrees, default 90"),
+	"start?": type("number").describe("curve: start angle in degrees"),
+
+	"depth?": type("number").describe("carve: how deep the opening cuts; omit to cut through the host"),
 	"rows?": type("number").describe("window rows"),
 	"cols?": type("number").describe("window columns"),
 	"height?": type("number").describe("figure: total height (default 8); cornice/door/mast: piece height"),
 	"width?": type("number").describe("piece width (door, mast)"),
 	"overhang?": type("number").describe("cornice overhang past the host face"),
-	"tag?": type("string").describe("part tag, required for op=part"),
+	"tag?": type("string").describe(
+		"part: unique tag. building/massing/figure: base tag; passing it allows another group and prefixes every generated tag",
+	),
 	"shape?": Shape.describe("box (default), sphere, capsule, cone, frustum"),
 	"topWidth?": type("number").describe("frustum: width of the top face; defaults to w"),
 	"rotX?": type("number").describe("rotation about X in degrees (pitched roofs, ramps)"),
+	"rotY?": type("number").describe("rotation about Y in degrees (turns the part or a whole building/massing)"),
 	"rotZ?": type("number").describe("rotation about Z in degrees"),
 	"detail?": type('"none" | "openings" | "relief"').describe(
 		"building: facade detail budget — openings only, or openings plus pilasters, sills and string courses",
 	),
-	"x?": type("number").describe("part centre x"),
-	"y?": type("number").describe("part bottom-face height"),
-	"z?": type("number").describe("part centre z"),
+	"x?": type("number").describe("centre x. Explicit values win over the position derived from `on`"),
+	"y?": type("number").describe("bottom-face height (the piece spans y..y+h). Explicit values win over `on`"),
+	"z?": type("number").describe("centre z. Explicit values win over the position derived from `on`"),
 	"w?": type("number").describe("part width (diameter for round shapes); building: footprint width"),
 	"h?": type("number").describe("part height"),
-	"d?": type("number").describe("part depth (girth for capsule/cone); building: footprint depth"),
+	"d?": type("number").describe("part depth (girth for round shapes); building: footprint depth"),
+	"parts?": PartSpec.array()
+		.atLeastLength(1)
+		.atMostLength(MAX_PARTS)
+		.describe("part: batch of pieces; each entry takes the same fields as a single part"),
+	"preview?": type("boolean").describe(
+		"emit: return street-level and aerial screenshots of the written scene (default false)",
+	),
 	"path?": type("string").describe("where to write the html on emit (default scene3d.html)"),
 });
 
@@ -86,8 +189,15 @@ type Scene3DParams = typeof scene3dSchema.infer;
 
 export interface Scene3DPart {
 	readonly tag: string;
-	readonly shape: "box" | "cylinder" | "sphere" | "capsule" | "cone" | "frustum";
+	readonly shape: "box" | "cylinder" | "sphere" | "capsule" | "cone" | "frustum" | "chamfered" | "wedge";
 	readonly topWidth?: number;
+	readonly sides?: number;
+	/** wedge: the side where the ramp is tallest */
+	readonly high?: "front" | "back" | "left" | "right";
+	/** wedge: height of the low edge above the part's base */
+	readonly lift?: number;
+	/** absolute corner cut depth for shape=chamfered */
+	readonly chamfer?: number;
 	readonly host?: string;
 	readonly rot?: readonly [number, number, number];
 	readonly x: number;
@@ -98,17 +208,46 @@ export interface Scene3DPart {
 	readonly d: number;
 	readonly material: string;
 	readonly color?: string;
-	readonly detail?: { rows: number; cols: number };
+	readonly detail?: {
+		rows: number;
+		cols: number;
+		windowW?: number;
+		windowH?: number;
+		/** span of the grid on the front face; defaults to w */
+		width?: number;
+		/** span of the grid on the side face; defaults to d */
+		depth?: number;
+		/** front, or both faces the default camera sees */
+		faces?: "front" | "corner";
+		/** lit openings read as night glazing; dark ones as punched voids */
+		tone?: "lit" | "dark";
+		/**
+		 * How far the glazing sits behind the facade. Non-zero carves the wall into a
+		 * recessed core plus a facade frame, so windows are holes rather than boxes
+		 * bolted onto the surface.
+		 */
+		recess?: number;
+	};
+	/**
+	 * A ground surface (road, pad, path, lawn) rather than a modelled feature. Its
+	 * thickness is a rendering hint, not a dimension anyone reads, so the sliver
+	 * rule skips it.
+	 */
+	readonly ground?: boolean;
 }
 
 export interface Scene3DDetails {
 	readonly parts: readonly Scene3DPart[];
 	readonly path?: string;
 	readonly cells?: number;
+	/** Views rendered when `emit` was called with preview=true. */
+	readonly previews?: readonly string[];
 }
 
 interface SceneState {
 	parts: Scene3DPart[];
+	/** the resolved style of the current massing, so later pieces keep its proportions */
+	style?: ResolvedStyle;
 }
 
 const SCENES = new WeakMap<ToolSession, SceneState>();
@@ -128,6 +267,46 @@ function finite(value: number | undefined, name: string, fallback: number): numb
 	return resolved;
 }
 
+/**
+ * three.js `Color` accepts `#rrggbb` and numbers, and renders anything else as
+ * white after a console warning. A scene full of `"0x8B7355"` therefore loses its
+ * entire palette without failing. Colours are parsed here and always emitted as
+ * `#rrggbb`, so an invalid one is a rejected call, not a white city.
+ */
+function normalizeColor(value: string, name = "color"): string {
+	const raw = value.trim();
+	const body = raw.startsWith("0x") || raw.startsWith("0X") ? raw.slice(2) : raw.replace(/^#/, "");
+	if (!/^(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(body)) {
+		throw new Error(
+			`${name} "${value}" is not a hex colour; use #rrggbb or #rgb (three.js renders anything else as white)`,
+		);
+	}
+	const full =
+		body.length === 3
+			? body
+					.split("")
+					.map(digit => digit + digit)
+					.join("")
+			: body;
+	return `#${full.toLowerCase()}`;
+}
+
+/** Diffuse colour of a material family; facade frames are tinted with the wall they carry. */
+function materialHex(material: string, color: string | undefined): string {
+	switch (material) {
+		case "accent":
+			return color ?? "#c0705a";
+		case "glass":
+			return "#8fb6d9";
+		case "metal":
+			return "#c2c9d2";
+		case "window":
+			return "#ffd27a";
+		default:
+			return "#d9d5cc";
+	}
+}
+
 function byTag(parts: readonly Scene3DPart[], tag: string | undefined): Scene3DPart {
 	if (tag === undefined) throw new Error("`on` is required for this piece");
 	const host = parts.find(part => part.tag === tag);
@@ -143,67 +322,471 @@ function tierWeights(tiers: number): number[] {
 	return Array.from({ length: tiers }, (_, index) => 1 + (tiers - 1 - index) * 0.35);
 }
 
-function buildMassing(state: SceneState, params: Scene3DParams): string {
-	if (state.parts.length > 0) throw new Error("massing already built; place pieces or reset");
-	const tiers = Math.trunc(finite(params.tiers, "tiers", 6));
-	const base = finite(params.baseWidth, "baseWidth", 200);
-	const taper = finite(params.taper, "taper", 0.8);
-	const total = finite(params.totalHeight, "totalHeight", 1000);
-	if (tiers < MIN_TIERS || tiers > MAX_TIERS) throw new Error(`tiers must be ${MIN_TIERS}-${MAX_TIERS}`);
-	if (taper < 0.6 || taper > 0.95) throw new Error("taper must be 0.6-0.95");
-	if (base < 20 || base > 600) throw new Error("baseWidth must be 20-600");
-	if (total < 100 || total > 5000) throw new Error("totalHeight must be 100-5000");
+/**
+ * Group placement for `building`/`massing`/`figure`: an explicit base tag turns
+ * every generated tag into `<base>_<tag>`, and `x`/`z`/`rotY` move the group as
+ * a unit. Undefined when the call carries no placement, which keeps every
+ * single-subject scene's tags byte-identical to before.
+ */
+interface GroupPlacement {
+	readonly base: string;
+	readonly dx: number;
+	readonly dz: number;
+	readonly rotY: number;
+}
 
-	const material = params.material ?? "stone";
+function groupPlacement(params: Scene3DParams, fallback: string): GroupPlacement | undefined {
+	const tag = params.tag?.trim();
+	const dx = params.x === undefined ? undefined : finite(params.x, "x", 0);
+	const dz = params.z === undefined ? undefined : finite(params.z, "z", 0);
+	const rotY = params.rotY === undefined ? undefined : finite(params.rotY, "rotY", 0);
+	if (tag === undefined && dx === undefined && dz === undefined && rotY === undefined) return undefined;
+	return {
+		base: tag !== undefined && tag.length > 0 ? tag : fallback,
+		dx: dx ?? 0,
+		dz: dz ?? 0,
+		rotY: rotY ?? 0,
+	};
+}
+
+/** Build a group, then prefix its tags and move/rotate it as one unit. */
+function placeGroup(state: SceneState, placement: GroupPlacement | undefined, build: () => string): string {
+	if (!placement) return build();
+	if (state.parts.some(part => part.tag.startsWith(`${placement.base}_`))) {
+		throw new Error(`tag "${placement.base}" is already used; pass a different tag`);
+	}
+	const styleBefore = state.style;
+	const before = state.parts.length;
+	let text: string;
+	try {
+		text = build();
+	} catch (error) {
+		state.parts.length = before;
+		state.style = styleBefore;
+		throw error;
+	}
+	const added = state.parts.splice(before);
+	const rename = new Map<string, string>();
+	for (const part of added) rename.set(part.tag, `${placement.base}_${part.tag}`);
+	const radians = (placement.rotY * Math.PI) / 180;
+	const cos = Math.cos(radians);
+	const sin = Math.sin(radians);
+	for (const part of added) {
+		const x = placement.rotY === 0 ? part.x : part.x * cos - part.z * sin;
+		const z = placement.rotY === 0 ? part.z : part.x * sin + part.z * cos;
+		const rx = part.rot?.[0] ?? 0;
+		const ry = (part.rot?.[1] ?? 0) + placement.rotY;
+		const rz = part.rot?.[2] ?? 0;
+		state.parts.push({
+			...part,
+			tag: rename.get(part.tag)!,
+			...(part.host ? { host: rename.get(part.host) ?? part.host } : {}),
+			x: x + placement.dx,
+			z: z + placement.dz,
+			...(rx !== 0 || ry !== 0 || rz !== 0 ? { rot: [rx, ry, rz] as const } : {}),
+		});
+	}
+	const where =
+		`x=${placement.dx.toFixed(1)} z=${placement.dz.toFixed(1)}` +
+		(placement.rotY === 0 ? "" : ` rotY=${placement.rotY.toFixed(1)}`);
+	return (
+		`${text}\nplaced ${added.length} parts at ${where}; ` +
+		`every generated tag is prefixed with "${placement.base}_"`
+	);
+}
+
+/** True when two axis-aligned boxes touch or overlap within `epsilon` on every axis. */
+function touches(a: Scene3DPart, b: Scene3DPart, epsilon = CONTACT_EPSILON): boolean {
+	const A = boxOf(a);
+	const B = boxOf(b);
+	return (
+		A.x0 <= B.x1 + epsilon &&
+		B.x0 <= A.x1 + epsilon &&
+		A.y0 <= B.y1 + epsilon &&
+		B.y0 <= A.y1 + epsilon &&
+		A.z0 <= B.z1 + epsilon &&
+		B.z0 <= A.z1 + epsilon
+	);
+}
+
+/**
+ * Dimensions a free-form part needs, per shape. A sphere is not required to
+ * repeat its diameter three times; a box is. The error names the missing field
+ * so a small model can fix the call instead of guessing.
+ */
+function partDimensions(
+	shape: Scene3DPart["shape"],
+	params: Scene3DParams,
+): { readonly w: number; readonly h: number; readonly d: number } {
+	const w = params.w;
+	if (w === undefined || !Number.isFinite(w) || w <= 0) throw new Error("w must be a positive number");
+	const h = params.h ?? (shape === "sphere" ? w : undefined);
+	if (h === undefined || !Number.isFinite(h) || h <= 0) {
+		throw new Error(`h must be a positive number for shape=${shape}`);
+	}
+	const d =
+		params.d ??
+		(shape === "sphere" || shape === "capsule" || shape === "cone" || shape === "frustum" ? w : undefined);
+	if (d === undefined || !Number.isFinite(d) || d <= 0) {
+		throw new Error(`d must be a positive number for shape=${shape}`);
+	}
+	return { w, h, d };
+}
+
+function buildMassing(state: SceneState, params: Scene3DParams): string {
+	const placement = groupPlacement(params, "tower");
+	if (state.parts.length > 0 && !placement) {
+		throw new Error("massing already built; pass tag (and x/z) to build another, or use op=part");
+	}
+	return placeGroup(state, placement, () => buildMassingGroup(state, params));
+}
+
+function buildMassingGroup(state: SceneState, params: Scene3DParams): string {
+	const style: ResolvedStyle | undefined =
+		params.style !== undefined && isStyleName(params.style)
+			? resolveStyle(params.style, {
+					tiers: params.tiers,
+					taper: params.taper,
+					planRatio: params.planRatio,
+					corners: params.corners,
+					crown: params.crown,
+					base: params.base,
+					material: params.material,
+					detail: params.detail,
+				})
+			: undefined;
+	const tiers = Math.trunc(style ? style.tiers : finite(params.tiers, "tiers", 6));
+	const base = finite(params.baseWidth, "baseWidth", 200);
+	const taper = style ? style.taper : finite(params.taper, "taper", 0.8);
+	const total = finite(params.totalHeight, "totalHeight", 1000);
+	const planRatio = style ? style.planRatio : finite(params.planRatio, "planRatio", 0.62);
+	if (tiers < MIN_TIERS || tiers > MAX_TIERS) throw new Error(`tiers must be ${MIN_TIERS}-${MAX_TIERS}`);
+	if (taper < 0.5 || taper > 1) throw new Error("taper must be 0.5-1");
+	if (planRatio < 0.25 || planRatio > 1.4) throw new Error("planRatio must be 0.25-1.4");
+	if (base < 12 || base > 600) throw new Error("baseWidth must be 12-600");
+	if (total < 40 || total > 5000) throw new Error("totalHeight must be 40-5000");
+
+	const material = params.material ?? style?.material ?? "stone";
+	if (style) state.style = style;
+	// one storey is a tenth of the plan width, so the facade rhythm is scale-free:
+	// a 48-wide tower reads as thirty 4.8-unit floors, a 200-wide block as fifty 20-unit ones.
+	// The floor never drops below 2.6 units, or a narrow landmark turns into a pinstripe.
+	const storey = Math.max(base * 0.1, 2.6);
 	const weights = tierWeights(tiers);
 	const scale = total / weights.reduce((sum, weight) => sum + weight, 0);
 	let y = 0;
 	const rows: string[] = [];
+	const tiersBuilt: { tag: string; w: number; h: number; y: number; d: number }[] = [];
+
+	// ground treatment: a skirt that is the only thing at street level
+	if (style && style.base !== "plain") {
+		const skirtH = Math.min(storey * (style.base === "arcade" ? 2 : 1.2), total * 0.12);
+		const skirtW = base * 1.04;
+		const skirtD = skirtW * planRatio;
+		state.parts.push({
+			tag: "base_skirt",
+			shape: "box",
+			x: 0,
+			y: 0,
+			z: 0,
+			w: skirtW,
+			h: skirtH,
+			d: skirtD,
+			material: style.base === "shopfront" ? "glass" : material,
+			...(style.base === "arcade" || style.base === "shopfront"
+				? {
+						detail: {
+							rows: 1,
+							cols: Math.max(3, Math.round(skirtW / (storey * 1.1))),
+							windowH: skirtH * 0.62,
+							recess: Math.min(0.18, Math.min(skirtW, skirtD) * 0.02),
+						},
+					}
+				: {}),
+		});
+		y = skirtH;
+		rows.push(`base_skirt (${style.base})  h=${skirtH.toFixed(1)}`);
+	}
+
 	for (let index = 0; index < tiers; index++) {
 		const w = base * taper ** index;
 		const h = weights[index]! * scale;
+		const d = w * planRatio;
 		const tag = `tier${index + 1}`;
-		const host = index === 0 ? undefined : `tier${index}`;
+		const host = index === 0 ? (y > 0 ? "base_skirt" : undefined) : `tier${index}`;
+		const tierH = h - (index === 0 ? y : 0);
+		const tierStoreys = Math.max(1, Math.round(tierH / storey));
+		const cut = style?.corners === "chamfer" ? Math.min(w, d) * 0.06 : 0;
+		const grid = style ? bayGrid(w - 2 * cut, tierH / tierStoreys, style) : undefined;
+		const tone = style?.opening === "recessed" || style?.opening === "sawtooth" ? "dark" : "lit";
+		const chamfered = cut > 0;
 		state.parts.push({
 			tag,
-			shape: "box",
+			shape: chamfered ? "chamfered" : "box",
+			...(chamfered ? { chamfer: cut } : {}),
 			x: 0,
 			y,
 			z: 0,
 			w,
-			h,
-			d: w * 0.62,
+			h: tierH,
+			d,
 			material,
 			...(host ? { host } : {}),
+			...(grid
+				? {
+						detail: {
+							rows: tierStoreys,
+							cols: grid.bays,
+							windowW: grid.windowWidth,
+							windowH: grid.windowHeight,
+							width: w - 2 * cut,
+							depth: d - 2 * cut,
+							faces: "corner",
+							tone,
+							recess: Math.min(0.18, Math.min(w, d) * 0.02),
+						},
+					}
+				: {}),
 		});
-		rows.push(`${tag}  w=${w.toFixed(1)}  y=${y.toFixed(1)}  h=${h.toFixed(1)}  top=${(y + h).toFixed(1)}`);
-		y += h;
+		rows.push(
+			`${tag}  w=${w.toFixed(1)}  y=${y.toFixed(1)}  h=${tierH.toFixed(1)}  top=${(y + tierH).toFixed(1)}` +
+				(grid ? `  ·  ${tierStoreys}x${grid.bays} windows already attached` : ""),
+		);
+		tiersBuilt.push({ tag, w, h: tierH, y, d });
+		y += tierH;
 	}
-	return [`massing: ${tiers} tiers, total height ${y.toFixed(1)}`, ...rows].join("\n");
+
+	const top = tiersBuilt[tiersBuilt.length - 1]!;
+	// vertical ornament on the two visible faces, taking its positions from the same bay
+	// grid as the windows so the two rhythms cannot drift apart
+	const ornament = style?.ornament;
+	if (style && (ornament === "fluting" || ornament === "pilaster" || ornament === "buttress")) {
+		const width = ornament === "fluting" ? Math.max(base * 0.012, 0.02) : Math.max(base * 0.04, 0.05);
+		for (const tier of tiersBuilt) {
+			const storeys = Math.max(1, Math.round(tier.h / storey));
+			const cut = Math.min(tier.w, tier.d) * (style.corners === "chamfer" ? 0.06 : 0);
+			const flat = tier.w - 2 * cut;
+			const sideFlat = tier.d - 2 * cut;
+			const grid = bayGrid(flat, tier.h / storeys, style);
+			const depth = reliefDepth(grid.pitch, style);
+			const projection = depth + 0.04;
+			const h = tier.h * (ornament === "buttress" ? 0.98 : 0.94);
+			// each face carries as many flutes as the shared pitch fits, and the end ones are
+			// inset by half a flute so none hangs off the chamfer cut
+			const place = (span: number, count: number, k: number) =>
+				Math.max(-span / 2 + width / 2, Math.min(span / 2 - width / 2, -span / 2 + (span / count) * k));
+			const sideCount = Math.max(1, Math.round(sideFlat / grid.pitch));
+			// ornament runs the full perimeter: a blank face on a fluted tower reads as unfinished
+			const runs = [
+				{
+					tag: "n",
+					span: flat,
+					count: grid.bays,
+					x: (v: number) => v,
+					y: () => tier.d / 2 + depth / 2 - 0.02,
+					w: width,
+					d: projection,
+				},
+				{
+					tag: "s",
+					span: flat,
+					count: grid.bays,
+					x: (v: number) => v,
+					y: () => -tier.d / 2 - depth / 2 + 0.02,
+					w: width,
+					d: projection,
+				},
+				{
+					tag: "e",
+					span: sideFlat,
+					count: sideCount,
+					x: () => tier.w / 2 + depth / 2 - 0.02,
+					y: (v: number) => v,
+					w: projection,
+					d: width,
+				},
+				{
+					tag: "w",
+					span: sideFlat,
+					count: sideCount,
+					x: () => -tier.w / 2 - depth / 2 + 0.02,
+					y: (v: number) => v,
+					w: projection,
+					d: width,
+				},
+			];
+			for (const run of runs) {
+				for (let k = 0; k <= run.count; k++) {
+					const v = place(run.span, run.count, k);
+					state.parts.push({
+						tag: `${ornament}_${run.tag}_${tier.tag}_${k}`,
+						shape: "box",
+						x: run.x(v),
+						y: tier.y,
+						z: run.y(v),
+						w: run.w,
+						h,
+						d: run.d,
+						material,
+						host: tier.tag,
+					});
+				}
+			}
+		}
+	}
+
+	if (style && style.crown !== "flat") {
+		const capW = top.w;
+		const capD = top.d;
+		const capY = top.y + top.h;
+		const unit = storey * 0.5;
+		if (style.crown === "cornice") {
+			const over = capW * 0.05;
+			state.parts.push({
+				tag: "crown_cornice",
+				shape: "box",
+				x: 0,
+				y: capY - unit,
+				z: 0,
+				w: capW + over * 2,
+				h: unit,
+				d: capD + over * 2,
+				material,
+				host: top.tag,
+			});
+		} else if (style.crown === "stepped") {
+			const steps = [
+				{ w: 0.7, h: 0.9 },
+				{ w: 0.46, h: 0.7 },
+				{ w: 0.26, h: 0.55 },
+			];
+			let stepY = capY;
+			for (const [index, step] of steps.entries()) {
+				const sw = capW * step.w;
+				state.parts.push({
+					tag: `crown_step_${index + 1}`,
+					shape: "frustum",
+					sides: 8,
+					topWidth: sw,
+					x: 0,
+					y: stepY,
+					z: 0,
+					w: sw,
+					h: unit * step.h,
+					d: capD * step.w,
+					material,
+					host: index === 0 ? top.tag : `crown_step_${index}`,
+				});
+				stepY += unit * step.h;
+			}
+		} else if (style.crown === "spire") {
+			state.parts.push({
+				tag: "crown_spire",
+				shape: "frustum",
+				sides: 8,
+				topWidth: capW * 0.06,
+				x: 0,
+				y: capY,
+				z: 0,
+				w: capW * 0.55,
+				h: unit * 3,
+				d: capD * 0.55,
+				material,
+				host: top.tag,
+			});
+		} else {
+			const t2 = Math.max(capW * 0.02, 0.03);
+			const parapet = [
+				{ tag: "n", x: 0, z: -capD / 2 + t2 / 2, w: capW, d: t2 },
+				{ tag: "s", x: 0, z: capD / 2 - t2 / 2, w: capW, d: t2 },
+				{ tag: "w", x: -capW / 2 + t2 / 2, z: 0, w: t2, d: capD },
+				{ tag: "e", x: capW / 2 - t2 / 2, z: 0, w: t2, d: capD },
+			];
+			for (const piece of parapet) {
+				state.parts.push({
+					tag: `crown_parapet_${piece.tag}`,
+					shape: "box",
+					x: piece.x,
+					y: capY,
+					z: piece.z,
+					w: piece.w,
+					h: unit,
+					d: piece.d,
+					material,
+					host: top.tag,
+				});
+			}
+		}
+	}
+
+	const header = style
+		? `massing: ${style.rule.label} — ${style.rule.reads}\n  ${tiers} tier${tiers === 1 ? "" : "s"}, ${planRatio.toFixed(2)} plan ratio, ${style.corners} corners, ${style.crown} crown, ${style.base} base, ${style.opening} openings, ${style.ornament} ornament`
+		: `massing: ${tiers} tiers, total height ${y.toFixed(1)}`;
+	const notes = style && style.notes.length > 0 ? ["", ...style.notes.map(note => `note: ${note}`)] : [];
+	return [header, ...rows, ...notes].join("\n");
 }
 
 function addWindows(state: SceneState, params: Scene3DParams): string {
 	const host = byTag(state.parts, params.on);
-	const rows = Math.trunc(finite(params.rows, "rows", 0));
-	const cols = Math.trunc(finite(params.cols, "cols", 0));
+	let rows = Math.trunc(finite(params.rows, "rows", 0));
+	let cols = Math.trunc(finite(params.cols, "cols", 0));
 	if (rows < 1 || cols < 1) throw new Error("rows and cols must be >= 1");
+	const notes: string[] = [];
+	// with a style in play, the grid is not free: a pane keeps the style's proportion and a
+	// bay keeps the style's pitch, so asking for more cells trades them against coherence
+	const style = state.style;
+	if (style) {
+		const requestedCols = cols;
+		const faceWidth = host.detail?.width ?? host.w;
+		const pitchTarget = style.bayPitch * (host.h / Math.max(rows, 1));
+		cols = Math.max(1, Math.round(faceWidth / pitchTarget));
+		if (cols !== requestedCols) {
+			notes.push(`cols ${requestedCols} -> ${cols}: ${style.rule.label} bay pitch is ${pitchTarget.toFixed(1)}`);
+		}
+		const usable = host.h * 0.9;
+		const pitchX = faceWidth / cols;
+		const winW = Math.min(pitchX * 0.52, pitchX * 0.86);
+		const requestedRows = rows;
+		rows = Math.max(1, Math.min(60, Math.round(usable / ((winW * style.aspect) / 0.55))));
+		if (rows !== requestedRows) {
+			notes.push(
+				`rows ${requestedRows} -> ${rows}: ${style.rule.label} panes are ${style.aspect.toFixed(1)}:1, ` +
+					`so this height fits ${rows} storeys, not ${requestedRows}`,
+			);
+		}
+	}
 	if (rows * cols > MAX_CELLS) throw new Error(`window grid exceeds ${MAX_CELLS} cells`);
-	const updated: Scene3DPart = { ...host, detail: { rows, cols } };
+	const faceWidth = host.detail?.width ?? host.w;
+	const updated: Scene3DPart = {
+		...host,
+		detail: {
+			...host.detail,
+			rows,
+			cols,
+			faces: "corner",
+			windowW: (faceWidth / cols) * 0.52,
+			windowH: host.h * 0.9 * (0.55 / rows),
+		},
+	};
 	state.parts[state.parts.indexOf(host)] = updated;
-	const pitchX = host.w / cols;
-	const pitchY = host.h / rows;
+	const pitchX = faceWidth / cols;
+	const pitchY = (host.h * 0.9) / rows;
 	return [
 		`windows on ${host.tag}: ${rows}x${cols} = ${rows * cols} cells`,
 		`pitch ${pitchX.toFixed(2)} x ${pitchY.toFixed(2)} units (computed; the renderer expands the grid)`,
+		...notes,
 	].join("\n");
 }
 
 function addCornice(state: SceneState, params: Scene3DParams): string {
 	const host = byTag(state.parts, params.on);
 	const height = finite(params.height, "height", Math.min(host.h * 0.1, 12));
-	const overhang = finite(params.overhang, "overhang", Math.min(host.w * 0.05, 8));
+	const maxOverhang = Math.min(host.w * 0.4, MAX_CORNICE_OVERHANG);
+	const overhang = finite(params.overhang, "overhang", Math.min(host.w * 0.05, MAX_CORNICE_OVERHANG));
 	if (height <= 0 || height > host.h) throw new Error("cornice height must fit inside the host");
-	if (overhang < 0 || overhang > host.w * 0.4) throw new Error("overhang must be 0-40% of the host width");
+	if (overhang < 0 || overhang > maxOverhang) {
+		throw new Error(`overhang must be 0-${maxOverhang.toFixed(1)} for this host; a cornice is a ledge, not a roof`);
+	}
 	const tag = `cornice_${host.tag}`;
 	state.parts.push({
 		tag,
@@ -238,7 +821,7 @@ function addDoor(state: SceneState, params: Scene3DParams): string {
 		h: height,
 		d: 2,
 		material: "accent",
-		color: params.color ?? "#20262e",
+		color: normalizeColor(params.color ?? "#20262e"),
 	});
 	return `${tag}: ${width.toFixed(1)} x ${height.toFixed(1)} on the ground`;
 }
@@ -266,11 +849,199 @@ function addMast(state: SceneState, params: Scene3DParams): string {
 	return `${tag}: rises from y=${top.toFixed(1)} to ${(top + height).toFixed(1)}`;
 }
 
+/** Turn a box into a ramp: its top descends toward `side` by `drop`. */
+function slicePart(state: SceneState, params: Scene3DParams): string {
+	const host = byTag(state.parts, params.on);
+	if (host.shape !== "box" || host.rot) {
+		throw new Error(
+			`slice needs an unrotated box; "${host.tag}" is a ${host.shape}${host.rot ? " with rotation" : ""}`,
+		);
+	}
+	if (host.detail) throw new Error(`"${host.tag}" carries a window grid; slice a plain part`);
+	const side = params.side ?? "front";
+	const span = side === "front" || side === "back" ? host.d : host.w;
+	const drop =
+		params.drop !== undefined
+			? finite(params.drop, "drop", 0)
+			: params.angle !== undefined
+				? Math.tan((Math.min(80, Math.max(1, finite(params.angle, "angle", 30))) * Math.PI) / 180) * span
+				: host.h * 0.25;
+	if (drop <= 0 || drop >= host.h) {
+		throw new Error(`drop must be between 0 and ${host.h.toFixed(1)} for a ${host.h.toFixed(1)}-high host`);
+	}
+	const high: "front" | "back" | "left" | "right" =
+		side === "front" ? "back" : side === "back" ? "front" : side === "left" ? "right" : "left";
+	state.parts[state.parts.indexOf(host)] = { ...host, shape: "wedge", high, lift: host.h - drop };
+	return (
+		`slice: ${host.tag} is now a ramp — ${host.h.toFixed(1)} high on ${high}, ` +
+		`${(host.h - drop).toFixed(1)} on ${side} (drop ${drop.toFixed(2)} over ${span.toFixed(1)})`
+	);
+}
+
+/**
+ * An arc of segments around a centre: a curved wall, road, bench run or terrace.
+ * Segment length follows the arc, so the joints close without the caller doing
+ * trigonometry.
+ */
+function addCurve(state: SceneState, params: Scene3DParams): string {
+	const tag = params.tag?.trim() || "arc";
+	if (state.parts.some(part => part.tag.startsWith(`${tag}_`))) {
+		throw new Error(`tag "${tag}" is already used; pass a different tag`);
+	}
+	const segments = Math.max(2, Math.min(64, Math.trunc(finite(params.segments, "segments", 8))));
+	const radius = finite(params.radius, "radius", 0);
+	if (radius <= 0) throw new Error("radius must be positive for curve");
+	const sweep = Math.min(360, Math.max(1, finite(params.sweep, "sweep", 90)));
+	const start = finite(params.start, "start", 0);
+	const arc = (2 * Math.PI * radius * sweep) / 360;
+	// a hair over the arc length so neighbouring segments butt instead of gap
+	const length = params.w === undefined ? (arc / segments) * 1.04 : finite(params.w, "w", 0);
+	if (length <= 0) throw new Error("w must be positive for curve");
+	const h = finite(params.h, "h", 1);
+	const d = finite(params.d, "d", Math.max(length * 0.25, 0.2));
+	const material = params.material ?? "stone";
+	const color = params.color === undefined ? undefined : normalizeColor(params.color);
+	const x = finite(params.x, "x", 0);
+	const y = finite(params.y, "y", 0);
+	const z = finite(params.z, "z", 0);
+	const pieces: Scene3DPart[] = [];
+	for (let index = 0; index < segments; index++) {
+		const theta = start + (sweep * (index + 0.5)) / segments;
+		const radians = (theta * Math.PI) / 180;
+		pieces.push({
+			tag: `${tag}_${index + 1}`,
+			shape: "box",
+			x: x + radius * Math.cos(radians),
+			y,
+			z: z + radius * Math.sin(radians),
+			w: length,
+			h,
+			d,
+			material,
+			...(color !== undefined ? { color } : {}),
+			rot: [0, -(90 + theta), 0],
+		});
+	}
+	state.parts.push(...pieces);
+	return (
+		`curve: ${segments} segments of ${length.toFixed(2)} on r=${radius} (${sweep}°), ` +
+		`tags ${tag}_1..${tag}_${segments}`
+	);
+}
+
+/**
+ * Punch a rectangular opening through an unrotated box. The host is replaced by the
+ * wall around the hole (plus the slab behind a blind niche), so the opening is empty
+ * space — a pane laid on a face is decoration, this is architecture.
+ */
+function carveOpening(state: SceneState, params: Scene3DParams): string {
+	const host = byTag(state.parts, params.on);
+	const face = params.side ?? "front";
+	if (host.shape !== "box" || host.rot) {
+		throw new Error(
+			`carve needs an unrotated box; "${host.tag}" is a ${host.shape}${host.rot ? " with rotation" : ""}`,
+		);
+	}
+	if (host.detail) {
+		throw new Error(`"${host.tag}" carries a window grid; carve a plain part, then add windows to the pieces`);
+	}
+	const width = finite(params.width, "width", 0);
+	if (width <= 0) throw new Error("width is required for carve");
+	const alongSpan = face === "front" || face === "back" ? host.w : host.d;
+	const thickness = face === "front" || face === "back" ? host.d : host.w;
+	const height = finite(params.height, "height", Math.min(host.h * 0.7, Math.max(width * 1.8, 0.6)));
+	const bottom = params.bottom === undefined ? host.h * 0.3 : finite(params.bottom, "bottom", 0);
+	const depth = params.depth === undefined ? thickness : finite(params.depth, "depth", thickness);
+	const along = Math.min(1, Math.max(0, finite(params.at, "at", 0.5)));
+	if (width >= alongSpan) throw new Error(`opening ${width} wide does not fit a ${alongSpan}-wide face`);
+	if (height >= host.h) throw new Error(`opening ${height} high does not fit a ${host.h}-high host`);
+	if (bottom < 0 || bottom + height > host.h + 1e-6) {
+		throw new Error("the opening does not fit between the host's base and head");
+	}
+	if (depth <= 0 || depth > thickness + 1e-6) throw new Error(`depth must be 0-${thickness}`);
+	const clash = state.parts.find(part => part.tag.startsWith(`${host.tag}_cut`));
+	if (clash) throw new Error(`"${host.tag}" is already carved (${clash.tag} exists)`);
+
+	const pieces: Scene3DPart[] = [];
+	const push = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => {
+		if (x1 - x0 <= 0.01 || y1 - y0 <= 0.01 || z1 - z0 <= 0.01) return;
+		pieces.push({
+			tag: `${host.tag}_cut${pieces.length + 1}`,
+			shape: "box",
+			x: host.x + (x0 + x1) / 2,
+			y: host.y + y0,
+			z: host.z + (z0 + z1) / 2,
+			w: x1 - x0,
+			h: y1 - y0,
+			d: z1 - z0,
+			material: host.material,
+			...(host.color !== undefined ? { color: host.color } : {}),
+			...(host.host !== undefined ? { host: host.host } : {}),
+		});
+	};
+
+	const x0 = -host.w / 2;
+	const x1 = host.w / 2;
+	const z0 = -host.d / 2;
+	const z1 = host.d / 2;
+	const centre = face === "front" || face === "back" ? x0 + along * host.w : z0 + along * host.d;
+	const hole0 = centre - width / 2;
+	const hole1 = centre + width / 2;
+	const bottomY = bottom;
+	const topY = bottom + height;
+	const through = depth >= thickness - 1e-6;
+
+	if (face === "front" || face === "back") {
+		const cut0 = face === "front" ? z1 - depth : z0;
+		const cut1 = face === "front" ? z1 : z0 + depth;
+		push(x0, hole0, 0, host.h, cut0, cut1);
+		push(hole1, x1, 0, host.h, cut0, cut1);
+		push(hole0, hole1, 0, bottomY, cut0, cut1);
+		push(hole0, hole1, topY, host.h, cut0, cut1);
+		// a niche keeps the wall behind the opening
+		if (!through) {
+			if (face === "front") push(x0, x1, 0, host.h, z0, cut0);
+			else push(x0, x1, 0, host.h, cut1, z1);
+		}
+	} else {
+		const cut0 = face === "right" ? x1 - depth : x0;
+		const cut1 = face === "right" ? x1 : x0 + depth;
+		push(cut0, cut1, 0, host.h, z0, hole0);
+		push(cut0, cut1, 0, host.h, hole1, z1);
+		push(cut0, cut1, 0, bottomY, hole0, hole1);
+		push(cut0, cut1, topY, host.h, hole0, hole1);
+		if (!through) {
+			if (face === "right") push(x0, cut0, 0, host.h, z0, z1);
+			else push(cut1, x1, 0, host.h, z0, z1);
+		}
+	}
+
+	// a piece above the ground is held by whatever piece it touches: the wall around
+	// an opening is one structure, not four floating slabs
+	const anchored = pieces.map(piece => {
+		if (piece.host !== undefined || piece.y <= GROUND_EPSILON) return piece;
+		const support = pieces.find(other => other !== piece && touches(other, piece));
+		return support ? { ...piece, host: support.tag } : piece;
+	});
+	// replace the host in place so the scratchpad keeps its order
+	state.parts.splice(state.parts.indexOf(host), 1, ...anchored);
+	return (
+		`carve: ${width.toFixed(1)} x ${height.toFixed(1)} opening on ${face} of ${host.tag}` +
+		` (${through ? "through" : `${depth.toFixed(2)} deep`}) -> ${pieces.length} pieces: ` +
+		pieces.map(piece => piece.tag).join(", ")
+	);
+}
+
 /** A whole human body from the 8-head canon. Every ratio lives here, not in the model. */
 function buildFigure(state: SceneState, params: Scene3DParams): string {
-	if (state.parts.some(part => part.tag.startsWith("figure"))) {
-		throw new Error("a figure already exists; reset first");
+	const placement = groupPlacement(params, "figure");
+	if (!placement && state.parts.some(part => part.tag.startsWith("figure"))) {
+		throw new Error("a figure already exists; pass tag (and x/z) to add another, or reset");
 	}
+	return placeGroup(state, placement, () => buildFigureGroup(state, params));
+}
+
+function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 	const H = finite(params.height, "height", 8);
 	if (H < 2 || H > 400) throw new Error("height must be 2-400");
 	const girth = params.build === "slim" ? 0.86 : params.build === "heavy" ? 1.18 : 1;
@@ -503,12 +1274,16 @@ function buildFigure(state: SceneState, params: Scene3DParams): string {
 	].join("\n");
 }
 
-
 /** A house shell from architectural dimensions: slabs split around openings, walls, stair. */
 function buildBuilding(state: SceneState, params: Scene3DParams): string {
-	if (state.parts.some(part => part.tag.startsWith("b_"))) {
-		throw new Error("a building already exists; reset first");
+	const placement = groupPlacement(params, "building");
+	if (!placement && state.parts.some(part => part.tag.startsWith("b_"))) {
+		throw new Error("a building already exists; pass tag (and x/z) to add another, or reset");
 	}
+	return placeGroup(state, placement, () => buildBuildingGroup(state, params));
+}
+
+function buildBuildingGroup(state: SceneState, params: Scene3DParams): string {
 	const W = finite(params.w, "w", 10);
 	const D = finite(params.d, "d", 8);
 	const storeys = Math.trunc(finite(params.storeys, "storeys", 2));
@@ -530,13 +1305,29 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		}
 	}
 
+	const style: ResolvedStyle | undefined =
+		params.style !== undefined && isStyleName(params.style)
+			? resolveStyle(params.style, {
+					tiers: params.tiers,
+					roof: params.roof,
+					base: params.base,
+					material: params.material,
+					detail: params.detail,
+				})
+			: undefined;
+	const styleRoof = style?.roof === "flat" || style?.roof === "sawtooth" ? "flat" : style ? "hip" : undefined;
 	const cutaway = params.cutaway === true;
 	const roof: "flat" | "hip" | "gable" =
-		params.roof === "flat" ? "flat" : params.roof === "gable" ? "gable" : "hip";
+		params.roof === "flat" ? "flat" : params.roof === "gable" ? "gable" : (styleRoof ?? "hip");
 	const detail: "none" | "openings" | "relief" =
 		params.detail === "none" ? "none" : params.detail === "relief" ? "relief" : "openings";
 	const stairs = params.stairs !== false;
 	const spacing = finite(params.windowSpacing, "windowSpacing", 2.4);
+	// the style's bay grid decides how many openings a facade carries and how big they are;
+	// without a style the old spacing rule applies unchanged
+	const gridW = style ? bayGrid(W, sh, style) : undefined;
+	const gridD = style ? bayGrid(D, sh, style) : undefined;
+	const sillY = gridW ? Math.max(0.55, sh * 0.3) : 0.9;
 	const wallMat = params.material ?? "stone";
 	const SLAB = 0.2;
 	const foundTop = 0.3;
@@ -565,12 +1356,13 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		hole: { x0: number; x1: number; z0: number; z1: number } | undefined,
 		host: string,
 	) => {
-		const x0 = -W / 2;
-		const x1 = W / 2;
-		const z0 = -D / 2;
-		const z1 = D / 2;
+		const inset = 0.01;
+		const x0 = -W / 2 + inset;
+		const x1 = W / 2 - inset;
+		const z0 = -D / 2 + inset;
+		const z1 = D / 2 - inset;
 		if (!hole) {
-			push(tag, 0, y, 0, W, SLAB, D, host);
+			push(tag, 0, y, 0, W - 0.02, SLAB, D - 0.02, host);
 			return;
 		}
 		const hx0 = Math.max(x0, Math.min(hole.x0, x1));
@@ -578,8 +1370,8 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		const hz0 = Math.max(z0, Math.min(hole.z0, z1));
 		const hz1 = Math.max(z0, Math.min(hole.z1, z1));
 		// strip behind the opening, then in front of it, then the two flanks beside it
-		push(`${tag}_a`, 0, y, (z0 + hz0) / 2, W, SLAB, hz0 - z0, host);
-		push(`${tag}_b`, 0, y, (hz1 + z1) / 2, W, SLAB, z1 - hz1, host);
+		push(`${tag}_a`, 0, y, (z0 + hz0) / 2, x1 - x0, SLAB, hz0 - z0, host);
+		push(`${tag}_b`, 0, y, (hz1 + z1) / 2, x1 - x0, SLAB, z1 - hz1, host);
 		push(`${tag}_c`, (x0 + hx0) / 2, y, (hz0 + hz1) / 2, hx0 - x0, SLAB, hz1 - hz0, host);
 		push(`${tag}_d`, (hx1 + x1) / 2, y, (hz0 + hz1) / 2, x1 - hx1, SLAB, hz1 - hz0, host);
 	};
@@ -596,7 +1388,8 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		? { x0: sx - 0.65, x1: sx + 0.65, z0: Math.min(zStart, zEnd) - 0.3, z1: zStart + 0.3 }
 		: undefined;
 
-	push("b_foundation", 0, 0, 0, W + 0.4, foundTop, D + 0.4, undefined, "stone");
+	const plinth = style !== undefined && style.base !== "plain" ? 0.35 : 0.2;
+	push("b_foundation", 0, 0, 0, W + plinth * 2, foundTop, D + plinth * 2, undefined, "stone");
 
 	for (let i = 0; i < storeys; i++) {
 		const floorY = level(i);
@@ -605,10 +1398,10 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		slabWithHole(slabTag, floorY - SLAB, i === 0 ? undefined : stairHole, i === 0 ? "b_foundation" : `b_slab_${i}`);
 
 		const wallH = sh;
-		push(`b_wall_n_${i + 1}`, 0, floorY, -D / 2 + t / 2, W, wallH, t, slabTag);
+		push(`b_wall_n_${i + 1}`, 0, floorY, -D / 2 + t / 2, W - 2 * t, wallH, t, slabTag);
 		push(`b_wall_w_${i + 1}`, -W / 2 + t / 2, floorY, 0, t, wallH, D, slabTag);
 		if (!cutaway) {
-			push(`b_wall_s_${i + 1}`, 0, floorY, D / 2 - t / 2, W, wallH, t, slabTag);
+			push(`b_wall_s_${i + 1}`, 0, floorY, D / 2 - t / 2, W - 2 * t, wallH, t, slabTag);
 			push(`b_wall_e_${i + 1}`, W / 2 - t / 2, floorY, 0, t, wallH, D, slabTag);
 		}
 
@@ -618,13 +1411,14 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 		push(`b_part_z_${i + 1}`, -W * 0.22, floorY, 0, t * 0.8, wallH, D * 0.6, slabTag);
 
 		const bays = Math.trunc(finite(params.bays, "bays", 0));
-		const count = bays > 0 ? Math.min(12, Math.max(1, bays)) : Math.max(1, Math.round(W / spacing));
-		const countW = bays > 0 ? Math.min(12, Math.max(1, bays)) : Math.max(1, Math.round(D / spacing));
-		const winW = Math.min((W / count) * 0.45, 1.4);
-		const winD = Math.min((D / countW) * 0.45, 1.4);
+		const count = bays > 0 ? Math.min(12, Math.max(1, bays)) : (gridW?.bays ?? Math.max(1, Math.round(W / spacing)));
+		const countW = bays > 0 ? Math.min(12, Math.max(1, bays)) : (gridD?.bays ?? Math.max(1, Math.round(D / spacing)));
+		const winW = gridW ? Math.min(gridW.windowWidth, (W / count) * 0.8) : Math.min((W / count) * 0.45, 1.4);
+		const winD = gridD ? Math.min(gridD.windowWidth, (D / countW) * 0.8) : Math.min((D / countW) * 0.45, 1.4);
+		const winH = gridW ? Math.min(gridW.windowHeight, sh - sillY - 0.1) : 1.2;
 		// openings sit in the wall thickness and break the outer face, so they read on every facade
 		const pane = (tag: string, x: number, z: number, w: number, dep: number, host: string) =>
-			push(tag, x, floorY + 0.9, z, w, 1.2, dep, host, "glass");
+			push(tag, x, floorY + sillY, z, w, winH, dep, host, "glass");
 
 		for (let k = 0; k < count && detail !== "none"; k++) {
 			const cx = -W / 2 + (W / count) * (k + 0.5);
@@ -650,26 +1444,48 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 				push(`b_band_e_${i + 1}`, W / 2, bandTop, 0, t * 1.5, 0.14, D, `b_wall_e_${i + 1}`, "stone");
 			}
 			// pilasters on the bay boundaries, projecting past the wall face
+			const pilW = Math.max(0.12, (W / count) * 0.09);
+			const pilD = style ? reliefDepth(W / count, style) : t * 0.6;
 			for (let k = 0; k <= count; k++) {
 				const px = -W / 2 + (W / count) * k;
-				push(`b_pil_n_${i + 1}_${k}`, px, floorY, -D / 2, 0.12, wallH, t * 1.6, `b_wall_n_${i + 1}`, "stone");
+				push(`b_pil_n_${i + 1}_${k}`, px, floorY, -D / 2, pilW, wallH, t + pilD, `b_wall_n_${i + 1}`, "stone");
 				if (!cutaway) {
-					push(`b_pil_s_${i + 1}_${k}`, px, floorY, D / 2, 0.12, wallH, t * 1.6, `b_wall_s_${i + 1}`, "stone");
+					push(`b_pil_s_${i + 1}_${k}`, px, floorY, D / 2, pilW, wallH, t + pilD, `b_wall_s_${i + 1}`, "stone");
 				}
 			}
 			for (let k = 0; k <= countW; k++) {
 				const pz = -D / 2 + (D / countW) * k;
-				push(`b_pil_w_${i + 1}_${k}`, -W / 2, floorY, pz, t * 1.6, wallH, 0.12, `b_wall_w_${i + 1}`, "stone");
+				push(`b_pil_w_${i + 1}_${k}`, -W / 2, floorY, pz, t + pilD, wallH, pilW, `b_wall_w_${i + 1}`, "stone");
 				if (!cutaway) {
-					push(`b_pil_e_${i + 1}_${k}`, W / 2, floorY, pz, t * 1.6, wallH, 0.12, `b_wall_e_${i + 1}`, "stone");
+					push(`b_pil_e_${i + 1}_${k}`, W / 2, floorY, pz, t + pilD, wallH, pilW, `b_wall_e_${i + 1}`, "stone");
 				}
 			}
 			// sills under every opening
 			for (let k = 0; k < count; k++) {
 				const cx = -W / 2 + (W / count) * (k + 0.5);
-				push(`b_sill_n_${i + 1}_${k + 1}`, cx, floorY + 0.84, -D / 2, winW + 0.16, 0.08, t * 1.6, `b_wall_n_${i + 1}`, "stone");
+				push(
+					`b_sill_n_${i + 1}_${k + 1}`,
+					cx,
+					floorY + sillY - 0.06,
+					-D / 2,
+					winW + 0.16,
+					0.08,
+					t * 1.6,
+					`b_wall_n_${i + 1}`,
+					"stone",
+				);
 				if (!cutaway) {
-					push(`b_sill_s_${i + 1}_${k + 1}`, cx, floorY + 0.84, D / 2, winW + 0.16, 0.08, t * 1.6, `b_wall_s_${i + 1}`, "stone");
+					push(
+						`b_sill_s_${i + 1}_${k + 1}`,
+						cx,
+						floorY + sillY - 0.06,
+						D / 2,
+						winW + 0.16,
+						0.08,
+						t * 1.6,
+						`b_wall_s_${i + 1}`,
+						"stone",
+					);
 				}
 			}
 		}
@@ -702,8 +1518,8 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 
 	const topTag = `b_slab_${storeys}`;
 	if (cutaway) {
-		push("b_parapet_n", 0, level(storeys), -D / 2, W + 0.3, 0.45, 0.3, topTag, "stone");
-		push("b_parapet_s", 0, level(storeys), D / 2, W + 0.3, 0.45, 0.3, topTag, "stone");
+		push("b_parapet_n", 0, level(storeys), -D / 2, W - 0.3, 0.45, 0.3, topTag, "stone");
+		push("b_parapet_s", 0, level(storeys), D / 2, W - 0.3, 0.45, 0.3, topTag, "stone");
 		push("b_parapet_w", -W / 2, level(storeys), 0, 0.3, 0.45, D + 0.3, topTag, "stone");
 	} else if (roof === "gable") {
 		// two slabs meeting at a ridge along X; each is rotated so its inner edge is the ridge
@@ -765,47 +1581,77 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 }
 
 function addPart(state: SceneState, params: Scene3DParams): string {
+	if (params.parts !== undefined) {
+		if (params.tag !== undefined || params.shape !== undefined) {
+			throw new Error("op=part with `parts` is a batch; put tag and shape on each entry");
+		}
+		if (state.parts.length + params.parts.length > MAX_PARTS) {
+			throw new Error(`scene would exceed ${MAX_PARTS} parts; split the batch`);
+		}
+		const lines: string[] = [];
+		for (const [index, spec] of params.parts.entries()) {
+			try {
+				lines.push(addPart(state, { ...params, parts: undefined, ...spec } as Scene3DParams));
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				throw new Error(`parts[${index}]: ${message}`);
+			}
+		}
+		return lines.join("\n");
+	}
 	const tag = params.tag?.trim();
 	if (!tag) throw new Error("tag is required for op=part");
 	if (state.parts.some(part => part.tag === tag)) throw new Error(`part "${tag}" already exists`);
-	const w = finite(params.w, "w", 0);
-	const h = finite(params.h, "h", 0);
-	const d = finite(params.d, "d", 0);
-	if (w <= 0 || h <= 0 || d <= 0) throw new Error("w, h and d must be positive");
 	const shape = params.shape ?? "box";
+	const { w, h, d } = partDimensions(shape, params);
 	const host = params.on === undefined ? undefined : byTag(state.parts, params.on);
 	const mount = params.mount ?? "top";
 	const at = Math.min(1, Math.max(0, finite(params.at, "at", 0.5)));
-	let px = finite(params.x, "x", 0);
-	let py = finite(params.y, "y", 0);
-	let pz = finite(params.z, "z", 0);
+	// Explicit coordinates win per axis; `on` only derives the axes the caller
+	// left out. Silently overwriting x/z was what collapsed a whole city to the
+	// origin in the HoodWarz session.
+	const explicitX = params.x === undefined ? undefined : finite(params.x, "x", 0);
+	const explicitY = params.y === undefined ? undefined : finite(params.y, "y", 0);
+	const explicitZ = params.z === undefined ? undefined : finite(params.z, "z", 0);
+	let px = explicitX ?? 0;
+	let py = explicitY ?? 0;
+	let pz = explicitZ ?? 0;
 	if (host) {
-		px = host.x;
-		py = host.y + host.h;
-		pz = host.z;
+		px = explicitX ?? host.x;
+		pz = explicitZ ?? host.z;
+		py = explicitY ?? host.y + host.h;
 		switch (mount) {
 			case "bottom":
-				py = host.y - h;
+				py = explicitY ?? host.y - h;
 				break;
 			case "left":
-				px = host.x - (host.w + w) / 2;
-				py = host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
+				px = explicitX ?? host.x - (host.w + w) / 2;
+				py = explicitY ?? host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
 				break;
 			case "right":
-				px = host.x + (host.w + w) / 2;
-				py = host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
+				px = explicitX ?? host.x + (host.w + w) / 2;
+				py = explicitY ?? host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
 				break;
 			case "front":
-				pz = host.z + (host.d + d) / 2;
-				py = host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
+				pz = explicitZ ?? host.z + (host.d + d) / 2;
+				py = explicitY ?? host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
 				break;
 			case "back":
-				pz = host.z - (host.d + d) / 2;
-				py = host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
+				pz = explicitZ ?? host.z - (host.d + d) / 2;
+				py = explicitY ?? host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
 				break;
 		}
 	}
-	const part: Scene3DPart = {
+	const topWidth = shape === "frustum" ? finite(params.topWidth, "topWidth", w) : undefined;
+	if (topWidth !== undefined && (topWidth <= 0 || topWidth > w * 4)) {
+		throw new Error("topWidth must be positive and at most 4x the base width");
+	}
+	const rx = params.rotX !== undefined ? finite(params.rotX, "rotX", 0) : undefined;
+	const ry = params.rotY !== undefined ? finite(params.rotY, "rotY", 0) : undefined;
+	const rz = params.rotZ !== undefined ? finite(params.rotZ, "rotZ", 0) : undefined;
+	const rot =
+		rx !== undefined || ry !== undefined || rz !== undefined ? ([rx ?? 0, ry ?? 0, rz ?? 0] as const) : undefined;
+	const record: Scene3DPart = {
 		tag,
 		shape,
 		x: px,
@@ -816,31 +1662,551 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 		d,
 		material: params.material ?? "stone",
 		...(host ? { host: host.tag } : {}),
-	};
-	const topWidth = shape === "frustum" ? finite(params.topWidth, "topWidth", w) : undefined;
-	if (topWidth !== undefined && (topWidth <= 0 || topWidth > w * 4)) {
-		throw new Error("topWidth must be positive and at most 4x the base width");
-	}
-	const rx = params.rotX !== undefined ? finite(params.rotX, "rotX", 0) : undefined;
-	const rz = params.rotZ !== undefined ? finite(params.rotZ, "rotZ", 0) : undefined;
-	const rot = rx !== undefined || rz !== undefined ? ([rx ?? 0, 0, rz ?? 0] as const) : undefined;
-	const record: Scene3DPart = {
-		...part,
 		...(topWidth !== undefined ? { topWidth } : {}),
 		...(rot ? { rot } : {}),
+		...(params.color !== undefined ? { color: normalizeColor(params.color) } : {}),
 	};
-	if (params.color !== undefined) {
-		state.parts.push({ ...record, color: params.color });
-	} else {
-		state.parts.push(record);
+	if (host && !touches(host, record)) {
+		const b = boxOf(record);
+		const hb = boxOf(host);
+		throw new Error(
+			`"${tag}" is attached to "${host.tag}" but does not touch it. ` +
+				`its box is x=${b.x0.toFixed(2)}..${b.x1.toFixed(2)} y=${b.y0.toFixed(2)}..${b.y1.toFixed(2)} z=${b.z0.toFixed(2)}..${b.z1.toFixed(2)}; ` +
+				`host is x=${hb.x0.toFixed(2)}..${hb.x1.toFixed(2)} y=${hb.y0.toFixed(2)}..${hb.y1.toFixed(2)} z=${hb.z0.toFixed(2)}..${hb.z1.toFixed(2)}. ` +
+				`Drop the conflicting ${[
+					explicitX !== undefined ? "x" : "",
+					explicitY !== undefined ? "y" : "",
+					explicitZ !== undefined ? "z" : "",
+				]
+					.filter(Boolean)
+					.join("/")} and let \`on\` derive it, or drop \`on\` and place the piece freely.`,
+		);
 	}
+	state.parts.push(record);
 	const taperNote = topWidth !== undefined ? ` top=${topWidth.toFixed(1)}` : "";
-	return `${tag}: ${shape} ${w.toFixed(1)}x${h.toFixed(1)}x${d.toFixed(1)}${taperNote} at y=${part.y.toFixed(1)}`;
+	return (
+		`${tag}: ${shape} ${w.toFixed(1)}x${h.toFixed(1)}x${d.toFixed(1)}${taperNote} ` +
+		`at x=${px.toFixed(1)} y=${py.toFixed(1)} z=${pz.toFixed(1)} (y ${py.toFixed(1)}..${(py + h).toFixed(1)})`
+	);
+}
+
+/* ------------------------------------------------------------------ city ---- */
+
+/** Deterministic PRNG (mulberry32): the same seed must rebuild the same city. */
+function mulberry32(seed: number): () => number {
+	let value = seed >>> 0;
+	return () => {
+		value = (value + 0x6d2b79f5) >>> 0;
+		let t = value;
+		t = Math.imul(t ^ (t >>> 15), t | 1);
+		t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+		return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+	};
+}
+
+const CITY_DISTRICTS = {
+	low: ["vernacular", "victorian", "beaux-arts", "mediterranean"],
+	mid: ["beaux-arts", "art-deco", "romanesque", "gothic", "industrial"],
+	high: ["art-deco", "international", "contemporary", "brutalist"],
+} as const satisfies Record<string, readonly StyleName[]>;
+
+/** Brick and limestone for the perimeter, concrete and stone for the middle ring. */
+const BRICK_TONES = ["#8b6f55", "#9b7d63", "#a08d73", "#7a6754", "#8c7b68", "#96755c"];
+const CONCRETE_TONES = ["#7d8590", "#8a8f96", "#6f7782", "#95999e"];
+
+interface Lot {
+	readonly x: number;
+	readonly z: number;
+	readonly w: number;
+	readonly d: number;
+}
+
+/**
+ * Whole lots inside one block. `split` lots are separated by an alley, so no two
+ * buildings can share a footprint or a wall plane — a block is a block, not one
+ * pile of boxes.
+ */
+function blockLots(size: number, frontage: number, split: number, alley: number): Lot[] {
+	const inner = size - frontage * 2;
+	if (inner < 8) return [{ x: 0, z: 0, w: Math.max(inner, 3), d: Math.max(inner, 3) }];
+	if (split <= 1) return [{ x: 0, z: 0, w: inner, d: inner }];
+	const half = (inner - alley) / 2;
+	if (half < 4) return [{ x: 0, z: 0, w: inner, d: inner }];
+	if (split === 2) {
+		const offset = alley / 2 + half / 2;
+		return [
+			{ x: 0, z: -offset, w: inner, d: half },
+			{ x: 0, z: offset, w: inner, d: half },
+		];
+	}
+	const offset = alley / 2 + half / 2;
+	return [
+		{ x: -offset, z: -offset, w: half, d: half },
+		{ x: offset, z: -offset, w: half, d: half },
+		{ x: -offset, z: offset, w: half, d: half },
+		{ x: offset, z: offset, w: half, d: half },
+	];
+}
+
+interface CityShell {
+	readonly tag: string;
+	readonly x: number;
+	readonly z: number;
+	readonly w: number;
+	readonly d: number;
+	readonly height: number;
+	readonly baseY: number;
+	readonly pad: string;
+	readonly style: ResolvedStyle;
+	/** brick, limestone or concrete for low and mid rise; the style's own cladding on towers */
+	readonly material: string;
+	readonly color?: string;
+}
+
+/**
+ * One lot building: a storefront base, then the style's setback tiers with a
+ * window grid on all four facades, then a cap that stands off the tier below.
+ * Every face that could land on another face is separated by construction.
+ */
+function addCityShell(state: SceneState, shell: CityShell): number {
+	const { style } = shell;
+	const baseH = Math.min(4.6, Math.max(CITY_STOREY, shell.height * 0.16));
+	const baseCols = Math.max(2, Math.round(shell.w / 4.6));
+	const basePitch = shell.w / baseCols;
+	state.parts.push({
+		tag: `${shell.tag}_base`,
+		shape: "box",
+		x: shell.x,
+		y: shell.baseY,
+		z: shell.z,
+		w: shell.w * 1.02,
+		h: baseH,
+		d: shell.d * 1.02,
+		material: "glass",
+		host: shell.pad,
+		detail: {
+			rows: 1,
+			cols: baseCols,
+			windowW: Math.min(basePitch * 0.62, 3.2),
+			windowH: baseH * 0.56,
+			faces: "corner",
+			tone: "lit",
+			recess: Math.min(0.16, Math.min(shell.w, shell.d) * 0.02),
+		},
+	});
+	let y = shell.baseY + baseH;
+	let w = shell.w;
+	let d = shell.d;
+	let topW = w;
+	let topD = d;
+	let host = `${shell.tag}_base`;
+	let cells = 0;
+	const tiers = Math.max(1, style.tiers);
+	const weights = tierWeights(tiers);
+	const shaft = Math.max(shell.height - baseH, CITY_STOREY);
+	const scale = shaft / weights.reduce((sum, weight) => sum + weight, 0);
+	for (let index = 0; index < tiers; index++) {
+		const tierH = weights[index]! * scale;
+		const rows = Math.max(1, Math.round(tierH / CITY_STOREY));
+		const cut = style.corners === "chamfer" ? Math.min(w, d) * 0.05 : 0;
+		const grid = bayGrid(w - 2 * cut, tierH / rows, style);
+		cells += rows * grid.bays * 4;
+		state.parts.push({
+			tag: `${shell.tag}_tier${index + 1}`,
+			shape: cut > 0 ? "chamfered" : "box",
+			...(cut > 0 ? { chamfer: cut } : {}),
+			x: shell.x,
+			y,
+			z: shell.z,
+			w,
+			h: tierH,
+			d,
+			material: shell.material,
+			...(shell.color !== undefined ? { color: shell.color } : {}),
+			host,
+			detail: {
+				rows,
+				cols: grid.bays,
+				windowW: grid.windowWidth,
+				windowH: grid.windowHeight,
+				width: w - 2 * cut,
+				depth: d - 2 * cut,
+				faces: "corner",
+				tone: style.opening === "recessed" || style.opening === "sawtooth" ? "dark" : "lit",
+				recess: Math.min(0.18, Math.min(w, d) * 0.02),
+			},
+		});
+		host = `${shell.tag}_tier${index + 1}`;
+		topW = w;
+		topD = d;
+		y += tierH;
+		w *= style.taper;
+		d *= style.taper;
+	}
+	// the cap is wider than the tier it sits on, so no two faces share a plane
+	const capH = Math.min(1.8, Math.max(0.9, shell.height * 0.025));
+	state.parts.push({
+		tag: `${shell.tag}_cap`,
+		shape: "box",
+		x: shell.x,
+		y,
+		z: shell.z,
+		w: topW + 0.6,
+		h: capH,
+		d: topD + 0.6,
+		// the cap is the roof you see from above: it takes the building's cladding,
+		// not a pale stone that turns an aerial into a field of white tiles
+		material: shell.material,
+		...(shell.color !== undefined ? { color: shell.color } : {}),
+		host,
+	});
+	if (shell.height > 60 && style.crown === "spire") {
+		state.parts.push({
+			tag: `${shell.tag}_spire`,
+			shape: "frustum",
+			sides: 8,
+			topWidth: Math.max(topW * 0.14, 0.4),
+			x: shell.x,
+			y: y + capH,
+			z: shell.z,
+			w: Math.max(topW * 0.4, 1),
+			h: Math.max(3, shell.height * 0.08),
+			d: Math.max(topD * 0.4, 1),
+			material: "metal",
+			host: `${shell.tag}_cap`,
+		});
+	}
+	return cells;
+}
+
+/** Park block: lawn, a cross path whose two arms never share a top plane, trees, benches. */
+function addCityPark(
+	state: SceneState,
+	spec: {
+		readonly tag: string;
+		readonly x: number;
+		readonly z: number;
+		readonly size: number;
+		readonly rng: () => number;
+	},
+): number {
+	const { tag, x, z, size, rng } = spec;
+	state.parts.push({
+		tag,
+		shape: "box",
+		x,
+		y: 0,
+		z,
+		w: size,
+		h: 0.3,
+		d: size,
+		material: "accent",
+		color: "#3f7a46",
+		ground: true,
+	});
+	const arm = Math.max(size * 0.34, 5);
+	state.parts.push({
+		tag: `${tag}_path_x`,
+		shape: "box",
+		x,
+		y: 0.3,
+		z,
+		w: arm * 2,
+		h: 0.08,
+		d: 3,
+		material: "accent",
+		color: "#a79c86",
+		ground: true,
+	});
+	const legLength = arm - 1.5;
+	if (legLength > 1) {
+		for (const side of [-1, 1] as const) {
+			state.parts.push({
+				tag: `${tag}_path_z_${side > 0 ? "s" : "n"}`,
+				shape: "box",
+				x,
+				y: 0.3,
+				z: z + side * (1.5 + legLength / 2),
+				w: 3,
+				h: 0.08,
+				d: legLength,
+				material: "accent",
+				color: "#a79c86",
+				ground: true,
+			});
+		}
+	}
+	let count = 1;
+	for (const sx of [-1, 1] as const) {
+		for (const sz of [-1, 1] as const) {
+			const corner = `${sx > 0 ? "e" : "w"}${sz > 0 ? "s" : "n"}`;
+			state.parts.push({
+				tag: `${tag}_tree_${corner}`,
+				shape: "cone",
+				x: x + sx * size * 0.26,
+				y: 0.3,
+				z: z + sz * size * 0.26,
+				w: 2.4,
+				h: 7 + rng() * 4,
+				d: 2.4,
+				material: "accent",
+				color: "#2c6b3a",
+				host: tag,
+			});
+			state.parts.push({
+				tag: `${tag}_bench_${corner}`,
+				shape: "box",
+				x: x + sx * size * 0.12,
+				y: 0.3,
+				z: z + sz * size * 0.12,
+				w: 2.6,
+				h: 0.9,
+				d: 0.9,
+				material: "accent",
+				color: "#6b4a2f",
+				host: tag,
+			});
+			count += 2;
+		}
+	}
+	return count;
+}
+
+/**
+ * A whole city in one call: streets, sidewalks, blocks, lots, parks and
+ * furniture, with the layout solved here instead of by the model. One lot is one
+ * building; blocks vary between four small lots and one landmark; the skyline
+ * rises toward the centre. Nothing overlaps, because every building is placed
+ * inside its own lot.
+ */
+function buildCity(state: SceneState, params: Scene3DParams): string {
+	const namespace = params.tag?.trim() || "city";
+	if (state.parts.some(part => part.tag.startsWith(`${namespace}_`))) {
+		throw new Error(`tag "${namespace}" is already used; pass a different tag`);
+	}
+	const blocks = Math.trunc(finite(params.blocks, "blocks", 4));
+	const blockSize = finite(params.blockSize, "blockSize", 70);
+	const streetWidth = finite(params.streetWidth, "streetWidth", 18);
+	const seed = Math.trunc(finite(params.seed, "seed", 1));
+	const parks = Math.trunc(finite(params.parks, "parks", 1));
+	const density = finite(params.density, "density", 0.9);
+	if (blocks < 1 || blocks > MAX_BLOCKS) throw new Error(`blocks must be 1-${MAX_BLOCKS}`);
+	if (blockSize < 30 || blockSize > 160) throw new Error("blockSize must be 30-160");
+	if (streetWidth < 8 || streetWidth > 40) throw new Error("streetWidth must be 8-40");
+	if (parks < 0 || parks > blocks * blocks) throw new Error(`parks must be 0-${blocks * blocks}`);
+	if (density < 0.2 || density > 1) throw new Error("density must be 0.2-1");
+	const detail: "none" | "openings" | "relief" =
+		params.detail === "none" ? "none" : params.detail === "relief" ? "relief" : "openings";
+
+	const rng = mulberry32(seed);
+	const pitch = blockSize + streetWidth;
+	const span = blocks * pitch + streetWidth;
+	const originX = finite(params.x, "x", 0);
+	const originZ = finite(params.z, "z", 0);
+	const half = span / 2;
+	const streetAt = (index: number) => -half + streetWidth / 2 + index * pitch;
+	const blockAt = (index: number) => -half + streetWidth + blockSize / 2 + index * pitch;
+	// sidewalk band between curb and building line; alleys keep neighbouring lots apart
+	const frontage = Math.max(2.4, blockSize * 0.055);
+	const alley = Math.max(2.2, blockSize * 0.04);
+	const padTop = 0.24;
+	const notes: string[] = [];
+
+	// parks take the blocks closest to the centre, so a small city always has a green heart
+	const parkSet = new Set<string>();
+	const ranked = Array.from({ length: blocks * blocks }, (_, index) => {
+		const i = Math.floor(index / blocks);
+		const j = index % blocks;
+		return { i, j, distance: Math.hypot(blockAt(i), blockAt(j)) };
+	}).sort((a, b) => a.distance - b.distance || a.i - b.i || a.j - b.j);
+	for (const entry of ranked.slice(0, parks)) parkSet.add(`${entry.i},${entry.j}`);
+	// the tallest building is a decision, not a dice roll: the block nearest the
+	// centre that is not a park becomes one whole-block landmark
+	const landmark = ranked.find(entry => !parkSet.has(`${entry.i},${entry.j}`));
+
+	// one slab per corridor; the two directions differ by 1 cm so the intersection
+	// never carries two coplanar top faces
+	for (let index = 0; index <= blocks; index++) {
+		const at = streetAt(index);
+		state.parts.push({
+			tag: `${namespace}_street_x_${index}`,
+			shape: "box",
+			x: originX,
+			y: 0,
+			z: originZ + at,
+			// each direction stops 2 cm short of the boundary so the two grids never
+			// present coincident end caps at the same plane
+			w: span - 0.04,
+			h: 0.12,
+			d: streetWidth,
+			material: "accent",
+			color: "#343a42",
+			ground: true,
+		});
+		state.parts.push({
+			tag: `${namespace}_street_z_${index}`,
+			shape: "box",
+			x: originX + at,
+			y: 0,
+			z: originZ,
+			w: streetWidth,
+			h: 0.11,
+			d: span - 0.04,
+			material: "accent",
+			color: "#343a42",
+			ground: true,
+		});
+	}
+
+	let buildings = 0;
+	let emptyLots = 0;
+	let skippedLots = 0;
+	let windowCells = 0;
+	let tallest = 0;
+	let trees = 0;
+	const parkCentres: string[] = [];
+	const maxDistance = Math.hypot(half, half) || 1;
+	// plan lots against the part budget up front: when the grid is large, blocks take
+	// fewer lots each instead of leaving a third of the pads bare
+	const fixedCost = blocks * blocks + Math.min(parks, blocks * blocks) * 12;
+	const affordable = Math.max(1, Math.floor((MAX_PARTS - state.parts.length - fixedCost - 8) / 4.5));
+	const lotCap = Math.max(1, Math.min(4, Math.floor(affordable / (blocks * blocks))));
+
+	for (let i = 0; i < blocks; i++) {
+		for (let j = 0; j < blocks; j++) {
+			const x = originX + blockAt(i);
+			const z = originZ + blockAt(j);
+			const padTag = `${namespace}_block_${i}_${j}`;
+			if (parkSet.has(`${i},${j}`)) {
+				windowCells += addCityPark(state, { tag: `${padTag}_park`, x, z, size: blockSize, rng });
+				parkCentres.push(`(${x.toFixed(0)}, ${z.toFixed(0)})`);
+				trees += 4;
+				continue;
+			}
+			state.parts.push({
+				tag: padTag,
+				shape: "box",
+				x,
+				y: 0,
+				z,
+				w: blockSize,
+				h: padTop,
+				d: blockSize,
+				material: "accent",
+				color: "#8d9298",
+				ground: true,
+			});
+			// 1 = one landmark, 2 = two lots, 4 = four lots; mostly fine grain, occasionally grand
+			const splitChoices = [1, 2, 2, 4, 4, 4];
+			const chosen = splitChoices[Math.min(splitChoices.length - 1, Math.floor(rng() * splitChoices.length))]!;
+			const isLandmark = landmark !== undefined && landmark.i === i && landmark.j === j;
+			const split = isLandmark ? 1 : chosen <= lotCap ? chosen : lotCap >= 2 ? 2 : 1;
+			const core = Math.max(0, 1 - Math.hypot(x - originX, z - originZ) / maxDistance);
+			for (const [index, lot] of blockLots(blockSize, frontage, split, alley).entries()) {
+				if (rng() > density) {
+					emptyLots++;
+					continue;
+				}
+				const shrink = 1.2 + rng() * 2.2;
+				const w = lot.w - shrink * 2;
+				const d = lot.d - shrink * 2;
+				if (w < 6 || d < 6) {
+					skippedLots++;
+					continue;
+				}
+				if (state.parts.length + 6 > MAX_PARTS) {
+					skippedLots++;
+					continue;
+				}
+				const ceiling = 12 + 82 * core ** 1.6;
+				// a downtown is towers, not a uniform carpet: skew each lot toward its
+				// district's upper range, and let a whole-block lot read as a landmark
+				let height = 9 + (ceiling - 9) * (0.3 + 0.7 * rng() ** 0.55);
+				if (split === 1) height *= 1.25;
+				// the downtown is not allowed to roll low: the core keeps its skyline
+				if (core > 0.5) height = Math.max(height, ceiling * 0.5);
+				if (isLandmark) height = Math.max(height, ceiling * 0.95);
+				height = Math.max(8, Math.round(height / 1.8) * 1.8);
+				const pool = height >= 55 ? CITY_DISTRICTS.high : height >= 25 ? CITY_DISTRICTS.mid : CITY_DISTRICTS.low;
+				const styleName = pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))]!;
+				const style = resolveStyle(styleName, { tiers: height >= 55 ? 3 : height >= 25 ? 2 : 1, detail });
+				// cladding carries the district: brick and limestone on the edges, glass on the core
+				const palettes = height >= 55 ? undefined : height >= 26 ? CONCRETE_TONES : BRICK_TONES;
+				const material = palettes ? "accent" : style.material;
+				const color = palettes
+					? palettes[Math.min(palettes.length - 1, Math.floor(rng() * palettes.length))]!
+					: undefined;
+				windowCells += addCityShell(state, {
+					tag: `${padTag}_lot_${index}`,
+					x: x + lot.x,
+					z: z + lot.z,
+					w,
+					d,
+					height,
+					baseY: padTop,
+					pad: padTag,
+					style,
+					material,
+					...(color !== undefined ? { color } : {}),
+				});
+				buildings++;
+				tallest = Math.max(tallest, height);
+			}
+		}
+	}
+
+	// street furniture in the sidewalk band, only while the part budget allows
+	let lamps = 0;
+	for (let i = 0; i < blocks; i++) {
+		for (let j = 0; j < blocks; j++) {
+			if (parkSet.has(`${i},${j}`) || state.parts.length + 2 > MAX_PARTS) continue;
+			const x = originX + blockAt(i);
+			const z = originZ + blockAt(j);
+			const padTag = `${namespace}_block_${i}_${j}`;
+			state.parts.push({
+				tag: `${padTag}_lamp`,
+				shape: "box",
+				x,
+				y: padTop,
+				z: z + blockSize / 2 - 1.2,
+				w: 0.8,
+				h: 7,
+				d: 0.8,
+				material: "metal",
+				host: padTag,
+			});
+			lamps++;
+			state.parts.push({
+				tag: `${padTag}_tree`,
+				shape: "cone",
+				x: x - blockSize / 2 + 1.1,
+				y: padTop,
+				z,
+				w: 2.2,
+				h: 6 + rng() * 3,
+				d: 2.2,
+				material: "accent",
+				color: "#2f6b3a",
+				host: padTag,
+			});
+			trees++;
+		}
+	}
+	if (skippedLots > 0) notes.push(`${skippedLots} lot(s) left unbuilt: the ${MAX_PARTS}-part budget was reached`);
+
+	return [
+		`city: ${blocks}x${blocks} blocks · block ${blockSize} · street ${streetWidth} · seed ${seed}`,
+		`  ${2 * (blocks + 1)} streets, ${blocks * blocks} blocks (${Math.min(parks, blocks * blocks)} park), ` +
+			`${buildings} buildings, ${lamps} lamps, ${trees} trees, ${emptyLots} empty lot(s)`,
+		`  tallest ${tallest.toFixed(1)}, ${windowCells} window cells (instanced at emit), parts ${state.parts.length}/${MAX_PARTS}`,
+		...(parkCentres.length > 0 ? [`  parks at ${parkCentres.join(", ")} — no-build; props only`] : []),
+		...notes.map(note => `  note: ${note}`),
+	].join("\n");
 }
 
 /** Every part either rests on the ground or names the part it is attached to. */
 function unparentedParts(parts: readonly Scene3DPart[]): string[] {
-	return parts.filter(part => part.host === undefined && part.y > 1e-3).map(part => part.tag);
+	return parts.filter(part => part.host === undefined && part.y > GROUND_EPSILON).map(part => part.tag);
 }
 
 export interface SceneProblem {
@@ -851,7 +2217,11 @@ export interface SceneProblem {
 		| "below-ground"
 		| "no-ground"
 		| "camera-inside"
-		| "stair-blocked";
+		| "stair-blocked"
+		| "sliver"
+		| "coplanar"
+		| "duplicate"
+		| "overlap";
 	readonly parts: readonly string[];
 	readonly message: string;
 }
@@ -879,6 +2249,24 @@ function contains(part: Scene3DPart, point: [number, number, number], pad = 0.02
 	);
 }
 
+/** Identity of a placed box: two parts with the same key are the same geometry. */
+function partKey(part: Scene3DPart): string {
+	return [
+		part.shape,
+		part.x,
+		part.y,
+		part.z,
+		part.w,
+		part.h,
+		part.d,
+		part.topWidth ?? 0,
+		part.sides ?? 0,
+		part.rot?.join(",") ?? "",
+	]
+		.map(value => (typeof value === "number" ? value.toFixed(4) : value))
+		.join("|");
+}
+
 /** Deterministic coherence checks. Nothing here judges taste — only structural contradictions. */
 function validateScene(parts: readonly Scene3DPart[]): SceneProblem[] {
 	const problems: SceneProblem[] = [];
@@ -898,21 +2286,25 @@ function validateScene(parts: readonly Scene3DPart[]): SceneProblem[] {
 		problems.push({
 			code: "unparented",
 			parts: unparented,
-			message: "above y=0 but attached to nothing",
+			message: `above y=${GROUND_EPSILON} but attached to nothing`,
 		});
 	}
 
 	if (parts.length > 0) {
 		const lowest = Math.min(...parts.map(part => part.y));
-		if (lowest > 1e-3) {
-			problems.push({ code: "no-ground", parts: [], message: "nothing sits on y = 0" });
+		if (lowest > GROUND_EPSILON) {
+			problems.push({
+				code: "no-ground",
+				parts: [],
+				message: `nothing sits within ${GROUND_EPSILON} of y = 0`,
+			});
 		}
-		const below = parts.filter(part => part.y < -1e-3);
+		const below = parts.filter(part => part.y < -GROUND_EPSILON);
 		if (below.length > 0) {
 			problems.push({
 				code: "below-ground",
 				parts: tags(below),
-				message: "geometry extends below the ground plane",
+				message: "geometry extends more than the ground tolerance below y = 0",
 			});
 		}
 
@@ -960,6 +2352,137 @@ function validateScene(parts: readonly Scene3DPart[]): SceneProblem[] {
 			}
 		}
 
+		// features narrower than a pixel column shimmer instead of reading as edges
+		const span = Math.max(...parts.map(part => Math.max(part.w, part.h, part.d)));
+		const floor = Math.max(0.02, span * 0.0012);
+		// paving is a surface, not a feature: its thickness is never what a viewer reads
+		const slivers = parts.filter(
+			part =>
+				!part.ground &&
+				Math.min(part.w, part.h, part.d) < floor &&
+				part.shape !== "sphere" &&
+				part.shape !== "capsule",
+		);
+		if (slivers.length > 0) {
+			problems.push({
+				code: "sliver",
+				parts: tags(slivers),
+				message: `a dimension below ${floor.toFixed(2)} units will alias at render size; thicken it`,
+			});
+		}
+
+		// touching planes z-fight: every added face must stand off or bury
+		const boxed = parts.filter(part => !part.rot && part.shape !== "sphere" && part.shape !== "capsule");
+		const coplanar: string[] = [];
+		for (let i = 0; i < boxed.length; i++) {
+			const a = boxOf(boxed[i]!);
+			for (let j = i + 1; j < boxed.length; j++) {
+				const b = boxOf(boxed[j]!);
+				const touch = (p: number, q: number) => Math.abs(p - q) <= 1e-6;
+				const overlap = (a0: number, a1: number, b0: number, b1: number) =>
+					Math.min(a1, b1) - Math.max(a0, b0) > 1e-3;
+				const pair = (axis: "x" | "y" | "z", plane: number) =>
+					coplanar.push(`${boxed[i]!.tag}/${boxed[j]!.tag} @${axis}=${plane.toFixed(2)}`);
+				if (overlap(a.y0, a.y1, b.y0, b.y1) && overlap(a.z0, a.z1, b.z0, b.z1)) {
+					if (touch(a.x0, b.x0)) pair("x", a.x0);
+					if (touch(a.x1, b.x1)) pair("x", a.x1);
+				}
+				// shared horizontal planes are the normal stacking joint (opposite normals),
+				// so only vertical faces can z-fight
+				if (overlap(a.x0, a.x1, b.x0, b.x1) && overlap(a.y0, a.y1, b.y0, b.y1)) {
+					if (touch(a.z0, b.z0)) pair("z", a.z0);
+					if (touch(a.z1, b.z1)) pair("z", a.z1);
+				}
+			}
+		}
+		if (coplanar.length > 0) {
+			problems.push({
+				code: "coplanar",
+				parts: coplanar.slice(0, 8),
+				message: "faces touch exactly and will z-fight; stand the piece off by 0.01 or bury it by 0.02",
+			});
+		}
+
+		// the same box twice is never a design: it doubles the draw and z-fights on every face
+		const byKey = new Map<string, string[]>();
+		for (const part of parts) {
+			const key = partKey(part);
+			const group = byKey.get(key);
+			if (group) group.push(part.tag);
+			else byKey.set(key, [part.tag]);
+		}
+		const duplicates = [...byKey.values()].filter(group => group.length > 1);
+		if (duplicates.length > 0) {
+			problems.push({
+				code: "duplicate",
+				parts: duplicates.flat(),
+				message: "identical parts occupy the same coordinates; keep one",
+			});
+		}
+
+		// two masses in the same volume: a tower buried in a block, a lot built twice.
+		// Hosted parts are meant to overlap their host, so ancestry is excluded.
+		const hostByTag = new Map(parts.map(part => [part.tag, part.host]));
+		const ancestryCache = new Map<string, Set<string>>();
+		const ancestryOf = (tag: string): Set<string> => {
+			const cached = ancestryCache.get(tag);
+			if (cached) return cached;
+			const chain = new Set([tag]);
+			let host = hostByTag.get(tag);
+			while (host !== undefined && !chain.has(host)) {
+				chain.add(host);
+				host = hostByTag.get(host);
+			}
+			ancestryCache.set(tag, chain);
+			return chain;
+		};
+		const masses = parts.filter(part => !part.rot && part.w >= 3 && part.d >= 3 && part.h >= 3);
+		const collisions: string[] = [];
+		for (let i = 0; i < masses.length; i++) {
+			const a = masses[i]!;
+			const ba = boxOf(a);
+			const volumeA = a.w * a.h * a.d;
+			for (let j = i + 1; j < masses.length; j++) {
+				const b = masses[j]!;
+				if (ancestryOf(a.tag).has(b.tag) || ancestryOf(b.tag).has(a.tag)) continue;
+				const bb = boxOf(b);
+				const dx = Math.min(ba.x1, bb.x1) - Math.max(ba.x0, bb.x0);
+				const dy = Math.min(ba.y1, bb.y1) - Math.max(ba.y0, bb.y0);
+				const dz = Math.min(ba.z1, bb.z1) - Math.max(ba.z0, bb.z0);
+				if (dx <= 0.02 || dy <= 0.02 || dz <= 0.02) continue;
+				const shared = dx * dy * dz;
+				const smaller = Math.min(volumeA, b.w * b.h * b.d);
+				if (shared > smaller * 0.05) collisions.push(`${a.tag}/${b.tag}`);
+			}
+		}
+		if (collisions.length > 0) {
+			problems.push({
+				code: "overlap",
+				parts: collisions.slice(0, 8),
+				message: "two buildings occupy the same volume; give each its own lot",
+			});
+		}
+
+		// a city park is a no-build surface: a mass standing on it is a misplaced lot
+		const squatters: string[] = [];
+		for (const park of parts.filter(part => part.ground === true && part.tag.endsWith("_park"))) {
+			const p = boxOf(park);
+			for (const mass of masses) {
+				if (mass.host !== undefined || mass.y > p.y1 + 0.5) continue;
+				const m = boxOf(mass);
+				const dx = Math.min(p.x1, m.x1) - Math.max(p.x0, m.x0);
+				const dz = Math.min(p.z1, m.z1) - Math.max(p.z0, m.z0);
+				if (dx > 0 && dz > 0 && dx * dz > mass.w * mass.d * 0.3) squatters.push(`${mass.tag}/${park.tag}`);
+			}
+		}
+		if (squatters.length > 0) {
+			problems.push({
+				code: "overlap",
+				parts: squatters.slice(0, 8),
+				message: "a mass stands in a park; parks are no-build — place it on a lot or attach it as a prop",
+			});
+		}
+
 		const eye = defaultEye(parts);
 		const inside = parts.filter(part => contains(part, eye));
 		if (inside.length > 0) {
@@ -991,9 +2514,6 @@ function defaultEye(parts: readonly Scene3DPart[]): [number, number, number] {
 
 /** Camera position fitted to the subject's bounding sphere and kept outside every part. */
 function frameCamera(parts: readonly Scene3DPart[]): [number, number, number] {
-	const xs = parts.map(part => part.x);
-	const ys = parts.map(part => part.y + part.h / 2);
-	const zs = parts.map(part => part.z);
 	const minX = Math.min(...parts.map(part => boxOf(part).x0));
 	const maxX = Math.max(...parts.map(part => boxOf(part).x1));
 	const minY = Math.min(...parts.map(part => part.y));
@@ -1054,9 +2574,12 @@ function html(state: SceneState): string {
 		(acc, part) => {
 			const b = boxOf(part);
 			return {
-				x0: Math.min(acc.x0, b.x0), x1: Math.max(acc.x1, b.x1),
-				y0: Math.min(acc.y0, b.y0), y1: Math.max(acc.y1, b.y1),
-				z0: Math.min(acc.z0, b.z0), z1: Math.max(acc.z1, b.z1),
+				x0: Math.min(acc.x0, b.x0),
+				x1: Math.max(acc.x1, b.x1),
+				y0: Math.min(acc.y0, b.y0),
+				y1: Math.max(acc.y1, b.y1),
+				z0: Math.min(acc.z0, b.z0),
+				z1: Math.max(acc.z1, b.z1),
 			};
 		},
 		{ x0: 0, x1: 1, y0: 0, y1: 1, z0: 0, z1: 1 },
@@ -1067,6 +2590,14 @@ function html(state: SceneState): string {
 	const vw = portrait ? 720 : 960;
 	const vh = portrait ? 960 : 600;
 	const geometry: string[] = [];
+	// window grids are thousands of identical boxes: one instanced draw per tone
+	// instead of one mesh per pane, which is what makes a detailed city renderable
+	const windows = { lit: [] as number[][], dark: [] as number[][] };
+	// facade frames (piers and spandrels) are instanced too, one mesh per material
+	// family, with a per-instance colour so every building keeps its own cladding
+	const frames: Record<string, number[][]> = { stone: [], glass: [], metal: [], accent: [], window: [] };
+	const frameColors: string[] = [];
+	const frameIndex = new Map<string, number>();
 	for (const part of state.parts) {
 		const material =
 			part.material === "accent"
@@ -1085,6 +2616,13 @@ function html(state: SceneState): string {
 		const h = part.h;
 		const d = part.d;
 		const girthScale = d / w;
+		// a tier that asks for a recess is drawn as the core behind the facade; the
+		// facade itself comes back as a frame around every opening, so a window is a
+		// hole in the wall rather than a box stuck on it
+		const recess =
+			part.detail?.recess !== undefined && part.shape === "box" && !part.rot
+				? Math.min(part.detail.recess, Math.min(w, d) * 0.3)
+				: 0;
 		switch (part.shape) {
 			case "cylinder": {
 				const r = w / 2;
@@ -1112,40 +2650,174 @@ function html(state: SceneState): string {
 				);
 				break;
 			case "frustum": {
-				const bottom = w / Math.SQRT2;
-				const top = (part.topWidth ?? w) / Math.SQRT2;
+				// a regular n-gon whose flats face the axes: circumradius = (width/2) / cos(pi/n)
+				const sides = Math.min(24, Math.max(3, Math.trunc(part.sides ?? 4)));
+				const radius = (half: number) => half / Math.cos(Math.PI / sides);
+				const bottom = radius(w / 2);
+				const top = radius((part.topWidth ?? w) / 2);
 				geometry.push(
-					`add(new THREE.CylinderGeometry(${top.toFixed(3)},${bottom.toFixed(3)},${h.toFixed(3)},4),${material},${cx},${cy},${cz},[1,1,${girthScale.toFixed(3)}],[0,${(Math.PI / 4).toFixed(4)},0]);`,
+					`add(new THREE.CylinderGeometry(${top.toFixed(3)},${bottom.toFixed(3)},${h.toFixed(3)},${sides}),${material},${cx},${cy},${cz},[1,1,${girthScale.toFixed(3)}],[0,${(Math.PI / sides).toFixed(4)},0]);`,
+				);
+				break;
+			}
+			case "chamfered": {
+				const hx = w / 2;
+				const hz = d / 2;
+				const c = Math.min(part.chamfer ?? Math.min(w, d) * 0.06, Math.min(hx, hz) * 0.8);
+				const pts = [
+					[hx - c, -hz],
+					[hx, -hz + c],
+					[hx, hz - c],
+					[hx - c, hz],
+					[-hx + c, hz],
+					[-hx, hz - c],
+					[-hx, -hz + c],
+					[-hx + c, -hz],
+				];
+				geometry.push(
+					`(function(){const s=new THREE.Shape();const p=${JSON.stringify(pts)};s.moveTo(p[0][0],p[0][1]);for(let i=1;i<p.length;i++)s.lineTo(p[i][0],p[i][1]);s.closePath();const g=new THREE.ExtrudeGeometry(s,{depth:${h.toFixed(3)},bevelEnabled:false});g.rotateX(-Math.PI/2);add(g,${material},${cx},${part.y.toFixed(3)},${cz},null,null);})();`,
+				);
+				break;
+			}
+			case "wedge": {
+				// a ramp is a right prism: a quad profile in (along, height) extruded
+				// across, then turned so its high edge faces `high`
+				const high = part.high ?? "front";
+				const alongZ = high === "front" || high === "back";
+				const span = alongZ ? d : w;
+				const across = alongZ ? w : d;
+				const low = Math.min(part.lift ?? 0, h * 0.98);
+				const pts = [
+					[-span / 2, 0],
+					[span / 2, 0],
+					[span / 2, h],
+					[-span / 2, low],
+				];
+				const turn =
+					high === "right" ? 0 : high === "left" ? Math.PI : high === "front" ? -Math.PI / 2 : Math.PI / 2;
+				geometry.push(
+					`(function(){const s=new THREE.Shape();const p=${JSON.stringify(pts)};s.moveTo(p[0][0],p[0][1]);for(let i=1;i<p.length;i++)s.lineTo(p[i][0],p[i][1]);s.closePath();const g=new THREE.ExtrudeGeometry(s,{depth:${across.toFixed(3)},bevelEnabled:false});g.translate(0,0,${(-across / 2).toFixed(3)});g.rotateY(${turn.toFixed(4)});add(g,${material},${cx},${part.y.toFixed(3)},${cz},null,null);})();`,
 				);
 				break;
 			}
 			default:
 				geometry.push(
-					`add(new THREE.BoxGeometry(${w.toFixed(3)},${h.toFixed(3)},${d.toFixed(3)}),${material},${cx},${cy},${cz},null,${part.rot ? `[${part.rot.map(v => ((v * Math.PI) / 180).toFixed(4)).join(",")}]` : "null"});`,
+					`add(new THREE.BoxGeometry(${(w - recess * 2).toFixed(3)},${h.toFixed(3)},${(d - recess * 2).toFixed(3)}),${material},${cx},${cy},${cz},null,${part.rot ? `[${part.rot.map(v => ((v * Math.PI) / 180).toFixed(4)).join(",")}]` : "null"});`,
 				);
 		}
 		if (!part.detail) continue;
 		const { rows, cols } = part.detail;
-		const pitchX = part.w / cols;
-		// leave a sill margin at the bottom and a head margin at the top so the grid
-		// never bleeds through a cornice or the slab above
-		const margin = Math.min(1.6, part.h * 0.12);
+		const panes = part.detail.tone === "dark" ? windows.dark : windows.lit;
+		// a scaled margin, not a fixed one: 5% of the part at each end keeps the top row
+		// under the cornice on a tower and off the slab on a single storey
+		const margin = part.h * 0.05;
 		const usableH = Math.max(part.h - margin * 2, 0.4);
 		const pitchY = usableH / rows;
-		for (let row = 0; row < rows; row++) {
-			for (let col = 0; col < cols; col++) {
-				const x = part.x - part.w / 2 + col * pitchX + pitchX / 2;
-				const y = part.y + margin + row * pitchY + pitchY * 0.45;
-				const z = part.z + part.d / 2 + 0.02;
-				geometry.push(
-					`add(new THREE.BoxGeometry(${(pitchX * 0.52).toFixed(3)},${(pitchY * 0.5).toFixed(3)},${(part.d * 0.04).toFixed(3)}),windowMat,${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)},null,null);`,
+		const winH = Math.min(part.detail.windowH ?? pitchY * 0.55, pitchY * 0.86);
+		const frontSpan = part.detail.width ?? part.w;
+		const sideSpan = part.detail.depth ?? part.d;
+		const frontPitch = frontSpan / cols;
+		const sideCols = Math.max(1, Math.round(sideSpan / frontPitch));
+		// glazing is a plate, never a block: at 3-8 cm no side face can catch the light
+		const plate = Math.min(0.08, Math.max(0.03, Math.min(part.w, part.d) * 0.002));
+		const frameColor = materialHex(part.material, part.color);
+		const frameBucket = frames[part.material] ?? frames.stone!;
+		// a building has no back: every facade is clad, or orbiting the model reveals a blank slab
+		const faces =
+			part.detail.faces === "front"
+				? [{ axis: "z" as const, sign: 1, span: frontSpan, count: cols }]
+				: [
+						{ axis: "z" as const, sign: 1, span: frontSpan, count: cols },
+						{ axis: "x" as const, sign: 1, span: sideSpan, count: sideCols },
+						{ axis: "z" as const, sign: -1, span: frontSpan, count: cols },
+						{ axis: "x" as const, sign: -1, span: sideSpan, count: sideCols },
+					];
+		for (const face of faces) {
+			const pitchX = face.span / face.count;
+			const winW = Math.min(part.detail.windowW ?? pitchX * 0.52, pitchX * 0.86);
+			const half = face.axis === "z" ? part.d / 2 : part.w / 2;
+			// the pane sits inside the reveal when the wall is carved, and flush otherwise
+			const paneOffset = half - recess + (recess > 0 ? 0.02 : 0.004) - plate / 2;
+			const colorIndex = frameIndex.get(frameColor) ?? frameColors.push(frameColor) - 1;
+			frameIndex.set(frameColor, colorIndex);
+			const pushFrame = (along: number, bottom: number, height: number, span: number, depth: number) => {
+				if (span <= 0.01 || height <= 0.01) return;
+				const centre = half - depth / 2;
+				frameBucket.push(
+					face.axis === "z"
+						? [
+								Number((part.x + along).toFixed(3)),
+								Number((bottom + height / 2).toFixed(3)),
+								Number((part.z + face.sign * centre).toFixed(3)),
+								Number(span.toFixed(3)),
+								Number(height.toFixed(3)),
+								Number(depth.toFixed(3)),
+								colorIndex,
+							]
+						: [
+								Number((part.x + face.sign * centre).toFixed(3)),
+								Number((bottom + height / 2).toFixed(3)),
+								Number((part.z + along).toFixed(3)),
+								Number(depth.toFixed(3)),
+								Number(height.toFixed(3)),
+								Number(span.toFixed(3)),
+								colorIndex,
+							],
 				);
+			};
+			if (recess > 0) {
+				// piers stand at every column boundary; spandrels fill every row boundary but
+				// only across the window columns, so the two families never share a face
+				const gapX = pitchX - winW;
+				const gapY = pitchY - winH;
+				for (let k = 0; k <= face.count; k++) {
+					const width = k === 0 || k === face.count ? gapX / 2 : gapX;
+					const along =
+						k === 0
+							? -face.span / 2 + gapX / 4
+							: k === face.count
+								? face.span / 2 - gapX / 4
+								: -face.span / 2 + k * pitchX;
+					pushFrame(along, part.y, part.h, width, recess);
+				}
+				const bandWidth = face.span - gapX;
+				const edgeBand = margin + gapY / 2;
+				pushFrame(0, part.y, edgeBand, bandWidth, recess);
+				for (let k = 1; k < rows; k++) {
+					pushFrame(0, part.y + margin + k * pitchY - gapY / 2, gapY, bandWidth, recess);
+				}
+				pushFrame(0, part.y + part.h - edgeBand, edgeBand, bandWidth, recess);
+			}
+			for (let row = 0; row < rows; row++) {
+				for (let col = 0; col < face.count; col++) {
+					const along = -face.span / 2 + col * pitchX + pitchX / 2;
+					const y = part.y + margin + row * pitchY + pitchY / 2;
+					if (face.axis === "z") {
+						panes.push([
+							Number((part.x + along).toFixed(3)),
+							Number(y.toFixed(3)),
+							Number((part.z + face.sign * paneOffset).toFixed(3)),
+							Number(winW.toFixed(3)),
+							Number(winH.toFixed(3)),
+							Number(plate.toFixed(3)),
+						]);
+					} else {
+						panes.push([
+							Number((part.x + face.sign * paneOffset).toFixed(3)),
+							Number(y.toFixed(3)),
+							Number((part.z + along).toFixed(3)),
+							Number(plate.toFixed(3)),
+							Number(winH.toFixed(3)),
+							Number(winW.toFixed(3)),
+						]);
+					}
+				}
 			}
 		}
 	}
 
 	return `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:#0a0e17}</style></head>
+<html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:#0a0e17}canvas{display:block}#scene3d-hint{position:fixed;left:14px;bottom:12px;z-index:2;font:12px/1.6 ui-monospace,monospace;color:#93a7c1;background:#0b1220d9;border:1px solid #1e2b3d;border-radius:8px;padding:6px 10px;pointer-events:none;user-select:none}body.capture #scene3d-hint{display:none}</style></head>
 <body>
 <script>
 // three.js is loaded defensively: a local copy first (works offline), then three CDNs.
@@ -1181,10 +2853,19 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0b1220);
 const camera = new THREE.PerspectiveCamera(34, ${vw}/${vh}, 0.5, 40000);
 const renderer = new THREE.WebGLRenderer({antialias:true});
-renderer.setSize(${vw}, ${vh});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.shadowMap.enabled = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 document.body.appendChild(renderer.domElement);
+// the canvas follows the window: a fixed 960x600 left the scene cropped on other screens
+function fitRenderer() {
+  const width = Math.max(1, window.innerWidth), height = Math.max(1, window.innerHeight);
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+  renderer.setSize(width, height);
+}
+fitRenderer();
+window.addEventListener("resize", fitRenderer);
 
 scene.add(new THREE.HemisphereLight(0xbcd4ff, 0x1a2230, 1.15));
 const key = new THREE.DirectionalLight(0xfff2d8, 2.4);
@@ -1202,6 +2883,8 @@ ground.rotation.x = -Math.PI/2; ground.receiveShadow = true; scene.add(ground);
 
 const windowMat = new THREE.MeshStandardMaterial(
   {color:0xffd27a, emissive:0xffb347, emissiveIntensity:1.15, roughness:0.4});
+const darkGlassMat = new THREE.MeshStandardMaterial(
+  {color:0x1b2430, roughness:0.32, metalness:0.55});
 const boxes = [];
 function add(g, m, x, y, z, scale, rot){
   const mesh = new THREE.Mesh(g, m);
@@ -1212,6 +2895,64 @@ function add(g, m, x, y, z, scale, rot){
   scene.add(mesh); boxes.push(mesh);
 }
 ${geometry.join("\n")}
+// window grids are one InstancedMesh per tone: a detailed city stays at two draw calls
+// for its glazing instead of one per pane
+const litWindows = ${JSON.stringify(windows.lit)};
+const darkWindows = ${JSON.stringify(windows.dark)};
+// facade frames: the wall that surrounds each opening, one mesh per material family
+const frameColors = ${JSON.stringify(frameColors)};
+const frameStone = ${JSON.stringify(frames.stone)};
+const frameGlass = ${JSON.stringify(frames.glass)};
+const frameMetal = ${JSON.stringify(frames.metal)};
+const frameAccent = ${JSON.stringify(frames.accent)};
+const frameWindow = ${JSON.stringify(frames.window)};
+function instanceBoxes(list, material) {
+  if (list.length === 0) return;
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, list.length);
+  const box = new THREE.Object3D();
+  for (let index = 0; index < list.length; index++) {
+    const pane = list[index];
+    box.position.set(pane[0], pane[1], pane[2]);
+    box.scale.set(pane[3], pane[4], pane[5]);
+    box.updateMatrix();
+    mesh.setMatrixAt(index, box.matrix);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.castShadow = true; mesh.receiveShadow = true;
+  scene.add(mesh); boxes.push(mesh);
+}
+instanceBoxes(litWindows, windowMat);
+instanceBoxes(darkWindows, darkGlassMat);
+const frameMats = {
+  stone: new THREE.MeshStandardMaterial({color:0xffffff, roughness:0.88, metalness:0.02}),
+  glass: new THREE.MeshStandardMaterial({color:0xffffff, roughness:0.16, metalness:0.65}),
+  metal: new THREE.MeshStandardMaterial({color:0xffffff, roughness:0.32, metalness:0.9}),
+  accent: new THREE.MeshStandardMaterial({color:0xffffff, roughness:0.6, metalness:0.15}),
+  window: new THREE.MeshStandardMaterial({color:0xffffff, roughness:0.4, emissive:0xffb347, emissiveIntensity:0.6})
+};
+function instanceFrames(list, material) {
+  if (list.length === 0) return;
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, list.length);
+  const box = new THREE.Object3D();
+  const tint = new THREE.Color();
+  for (let index = 0; index < list.length; index++) {
+    const piece = list[index];
+    box.position.set(piece[0], piece[1], piece[2]);
+    box.scale.set(piece[3], piece[4], piece[5]);
+    box.updateMatrix();
+    mesh.setMatrixAt(index, box.matrix);
+    mesh.setColorAt(index, tint.set(frameColors[piece[6]] || "#ffffff"));
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.castShadow = true; mesh.receiveShadow = true;
+  scene.add(mesh); boxes.push(mesh);
+}
+instanceFrames(frameStone, frameMats.stone);
+instanceFrames(frameGlass, frameMats.glass);
+instanceFrames(frameMetal, frameMats.metal);
+instanceFrames(frameAccent, frameMats.accent);
+instanceFrames(frameWindow, frameMats.window);
 const bbox = new THREE.Box3();
 boxes.forEach(b => bbox.expandByObject(b));
 const c = bbox.getCenter(new THREE.Vector3());
@@ -1226,8 +2967,127 @@ key.shadow.camera.updateProjectionMatrix();
 ground.position.y = bbox.min.y - 0.01;
 // eye computed in TS: guaranteed outside every part, so a large box cannot swallow the camera
 camera.position.set(${eye[0].toFixed(3)}, ${eye[1].toFixed(3)}, ${eye[2].toFixed(3)});
-camera.lookAt(c.x, c.y + s.y * 0.03, c.z);
-renderer.render(scene, camera);
+const target = new THREE.Vector3(c.x, c.y + s.y * 0.03, c.z);
+camera.lookAt(target);
+// orbit with no external dependency: the page must stay a single self-contained file
+const orbit = new THREE.Spherical().setFromVector3(camera.position.clone().sub(target));
+const home = { theta: orbit.theta, phi: orbit.phi, radius: orbit.radius, targetY: target.y };
+// Screenshot presets; the preview renderer calls this before each capture.
+globalThis.__scene3d_view = function (view) {
+  // preview capture: no controls overlay, and never a pointer-locked camera
+  document.body.classList.add("capture");
+  if (document.pointerLockElement) document.exitPointerLock();
+  mode = "orbit";
+  orbit.theta = home.theta;
+  orbit.phi = home.phi;
+  orbit.radius = home.radius;
+  target.y = home.targetY;
+  if (view === "aerial") {
+    orbit.theta = home.theta + 0.6;
+    orbit.phi = 0.62;
+    orbit.radius = Math.max(home.radius * 1.3, r * 1.8);
+    target.y = c.y;
+  } else if (view === "eye") {
+    orbit.theta = home.theta + 0.35;
+    orbit.radius = Math.max(Math.max(s.x, s.z) * 1.15, 8);
+    orbit.phi = Math.PI / 2 - Math.asin(Math.min(0.25, 1.7 / orbit.radius));
+    target.y = bbox.min.y + Math.min(s.y * 0.25, 3);
+  }
+  camera.position.setFromSpherical(orbit).add(target);
+  camera.lookAt(target);
+};
+// two cameras in one page: orbit to judge the whole model, walk to read the street
+const hint = document.createElement("div");
+hint.id = "scene3d-hint";
+hint.textContent = "drag orbit · wheel zoom · click walk (WASD · shift run · esc orbit)";
+document.body.appendChild(hint);
+
+let mode = "orbit";
+const walk = { pos: camera.position.clone(), yaw: 0, pitch: 0 };
+const keys = new Set();
+let dragging = false, moved = 0, lastX = 0, lastY = 0;
+const canvas = renderer.domElement;
+canvas.style.cursor = "grab";
+
+canvas.addEventListener("pointerdown", e => {
+  dragging = true; moved = 0; lastX = e.clientX; lastY = e.clientY;
+  canvas.style.cursor = "grabbing";
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener("pointerup", () => {
+  dragging = false; canvas.style.cursor = "grab";
+  // a click, not a drag: motion is what distinguishes the two gestures
+  if (moved < 4 && mode === "orbit") canvas.requestPointerLock();
+});
+canvas.addEventListener("pointermove", e => {
+  if (mode === "walk" || !dragging) return;
+  moved += Math.abs(e.clientX - lastX) + Math.abs(e.clientY - lastY);
+  orbit.theta -= (e.clientX - lastX) * 0.005;
+  orbit.phi = Math.max(0.12, Math.min(Math.PI / 2 - 0.02, orbit.phi - (e.clientY - lastY) * 0.005));
+  lastX = e.clientX; lastY = e.clientY;
+});
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  if (mode !== "orbit") return;
+  orbit.radius = Math.max(2, Math.min(r * 12, orbit.radius * Math.pow(1.0015, e.deltaY)));
+}, { passive: false });
+
+document.addEventListener("pointerlockchange", () => {
+  if (document.pointerLockElement === canvas) {
+    mode = "walk";
+    walk.pos.copy(camera.position);
+    walk.pos.y = bbox.min.y + 1.7;
+    const dir = camera.getWorldDirection(new THREE.Vector3());
+    walk.yaw = Math.atan2(-dir.x, -dir.z);
+    walk.pitch = Math.asin(Math.max(-1, Math.min(1, dir.y)));
+    hint.textContent = "WASD walk · shift run · esc back to orbit";
+    return;
+  }
+  if (mode === "walk") {
+    mode = "orbit";
+    orbit.setFromVector3(camera.position.clone().sub(target));
+    orbit.radius = Math.max(orbit.radius, 0.5);
+    hint.textContent = "drag orbit · wheel zoom · click walk (WASD · shift run · esc orbit)";
+  }
+});
+document.addEventListener("mousemove", e => {
+  if (mode !== "walk") return;
+  walk.yaw -= e.movementX * 0.0024;
+  walk.pitch = Math.max(-1.45, Math.min(1.45, walk.pitch - e.movementY * 0.0024));
+});
+window.addEventListener("keydown", e => { keys.add(e.key.toLowerCase()); });
+window.addEventListener("keyup", e => { keys.delete(e.key.toLowerCase()); });
+
+globalThis.__scene3d_started = true;
+const velocity = new THREE.Vector3();
+const forward = new THREE.Vector3();
+const right = new THREE.Vector3();
+let previous = performance.now();
+(function frame(now) {
+  const dt = Math.min(0.06, Math.max(0, (now - previous) / 1000));
+  previous = now;
+  if (mode === "walk") {
+    camera.rotation.set(walk.pitch, walk.yaw, 0, "YXZ");
+    forward.set(-Math.sin(walk.yaw), 0, -Math.cos(walk.yaw));
+    right.set(Math.cos(walk.yaw), 0, -Math.sin(walk.yaw));
+    velocity.set(0, 0, 0);
+    if (keys.has("w") || keys.has("arrowup")) velocity.add(forward);
+    if (keys.has("s") || keys.has("arrowdown")) velocity.sub(forward);
+    if (keys.has("d") || keys.has("arrowright")) velocity.add(right);
+    if (keys.has("a") || keys.has("arrowleft")) velocity.sub(right);
+    if (velocity.lengthSq() > 0) {
+      const speed = Math.max(5, r * 0.02) * (keys.has("shift") ? 3 : 1);
+      walk.pos.addScaledVector(velocity.normalize(), speed * dt);
+    }
+    walk.pos.y = Math.max(bbox.min.y + 0.4, Math.min(walk.pos.y, bbox.max.y + Math.max(20, s.y * 0.5)));
+    camera.position.copy(walk.pos);
+  } else {
+    camera.position.setFromSpherical(orbit).add(target);
+    camera.lookAt(target);
+  }
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+})(performance.now());
 };
 </script></body></html>
 `;
@@ -1237,7 +3097,8 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 	readonly name = "scene3d";
 	readonly approval = "write" as const;
 	readonly label = "Scene3D";
-	readonly summary = "Build a parametric 3D scene; the tool computes every derived dimension";
+	readonly summary =
+		"Build a 3D scene (city, buildings, figures) as a Three.js page — deterministic layout, facades and windows, no external app";
 	readonly description: string;
 	readonly parameters = scene3dSchema;
 	readonly concurrency = "exclusive";
@@ -1257,6 +3118,9 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 		try {
 			let text: string;
 			switch (params.op) {
+				case "city":
+					text = buildCity(state, params);
+					break;
 				case "massing":
 					text = buildMassing(state, params);
 					break;
@@ -1271,6 +3135,15 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 					break;
 				case "mast":
 					text = addMast(state, params);
+					break;
+				case "carve":
+					text = carveOpening(state, params);
+					break;
+				case "slice":
+					text = slicePart(state, params);
+					break;
+				case "curve":
+					text = addCurve(state, params);
 					break;
 				case "building":
 					text = buildBuilding(state, params);
@@ -1306,6 +3179,15 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 					break;
 				case "emit": {
 					if (state.parts.length === 0) throw new Error("nothing to emit; build a scene first");
+					// an exact duplicate is never a design: drop it before anything reads the scene
+					const kept = new Map<string, Scene3DPart>();
+					const dropped: string[] = [];
+					for (const part of state.parts) {
+						const key = partKey(part);
+						if (kept.has(key)) dropped.push(part.tag);
+						else kept.set(key, part);
+					}
+					if (dropped.length > 0) state.parts = [...kept.values()];
 					const problems = validateScene(state.parts);
 					const blocker = problems.find(
 						problem => problem.code === "stair-blocked" || problem.code === "degenerate",
@@ -1320,8 +3202,8 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 					if (loose.length > 0) {
 						throw new Error(
 							`${loose.length} part(s) are attached to nothing: ${loose.join(", ")}. ` +
-								'Give each one `on: "<tag>"` and, for a limb or a face feature, ' +
-								'`mount: "left" | "right" | "front" | "back" | "bottom"`, or place it on y = 0.',
+								`Give each one \`on: "<tag>"\` (attachment derives only the coordinates you omit), ` +
+								`or lower it to y <= ${GROUND_EPSILON} so it rests on the ground.`,
 						);
 					}
 					const path = params.path?.trim() || "scene3d.html";
@@ -1335,18 +3217,45 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 						`scene3d: wrote ${state.parts.length} parts to ${path}` +
 						(problems.length > 0
 							? `\nvalidate: ${problems.length} warning(s)\n` +
-								problems
-									.map(problem => `  ${problem.code}: ${problem.message}`)
-									.join("\n")
-							: "\nvalidate: no structural problems");
+								problems.map(problem => `  ${problem.code}: ${problem.message}`).join("\n")
+							: "\nvalidate: no structural problems") +
+						(dropped.length > 0 ? `\ndropped ${dropped.length} duplicate part(s): ${dropped.join(", ")}` : "");
+					const content: AgentToolResult<Scene3DDetails>["content"] = [{ type: "text", text }];
+					const previews: string[] = [];
+					if (params.preview === true) {
+						try {
+							const shots = await screenshotHtmlFile(path, {
+								views: ["eye", "aerial"],
+								width: 1280,
+								height: 800,
+							});
+							for (const shot of shots) {
+								previews.push(shot.view);
+								content.push({
+									type: "image",
+									data: Buffer.from(shot.png).toString("base64"),
+									mimeType: "image/png",
+								});
+							}
+							text += `\npreview: ${previews.join(" + ")} rendered`;
+							content[0] = { type: "text", text };
+						} catch (error) {
+							const message = error instanceof Error ? error.message : String(error);
+							text += `\npreview unavailable: ${message}`;
+							content[0] = { type: "text", text };
+						}
+					} else {
+						text += `\nnext: verify the render — call emit with preview=true to get eye-level and aerial screenshots`;
+						content[0] = { type: "text", text };
+					}
 					return {
-						content: [{ type: "text", text }],
-						details: { parts: state.parts, path },
+						content,
+						details: { parts: state.parts, path, ...(previews.length > 0 ? { previews } : {}) },
 					};
 				}
 			}
 			if (state.parts.length > MAX_PARTS) throw new Error(`scene exceeds ${MAX_PARTS} parts`);
-			if (params.op === "building" || params.op === "figure" || params.op === "massing") {
+			if (params.op === "building" || params.op === "figure" || params.op === "massing" || params.op === "city") {
 				text = `${text}\nnext: keep adding pieces, then call scene3d op="emit" — the scene is not written until emit returns a path`;
 			}
 			return { content: [{ type: "text", text }], details: { parts: state.parts } };

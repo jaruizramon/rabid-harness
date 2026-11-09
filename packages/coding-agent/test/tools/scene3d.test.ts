@@ -63,7 +63,7 @@ describe("scene3d", () => {
 		expect(res.isError).toBe(false);
 
 		const host = res.details?.parts.find(part => part.tag === "tier1");
-		expect(host?.detail).toEqual({ rows: 10, cols: 8 });
+		expect(host?.detail).toMatchObject({ rows: 10, cols: 8, faces: "corner" });
 		// 200 / 8 columns, and the reported pitch matches the geometry
 		expect(res.text).toContain("25.00");
 	});
@@ -71,8 +71,11 @@ describe("scene3d", () => {
 	it("sizes a cornice beyond its host and a mast exactly on its top face", async () => {
 		const tool = makeTool();
 		await run(tool, { op: "massing", tiers: 3, baseWidth: 200, taper: 0.8, totalHeight: 800 });
-		const cornice = await run(tool, { op: "cornice", on: "tier3", height: 8, overhang: 10 });
+		const cornice = await run(tool, { op: "cornice", on: "tier3", height: 8, overhang: 1 });
 		expect(cornice.isError).toBe(false);
+		const tooBig = await run(tool, { op: "cornice", on: "tier3", height: 8, overhang: 10 });
+		expect(tooBig.isError).toBe(true);
+		expect(tooBig.text).toContain("overhang");
 
 		const mast = await run(tool, { op: "mast", on: "tier3", height: 150, width: 6 });
 		expect(mast.isError).toBe(false);
@@ -83,7 +86,7 @@ describe("scene3d", () => {
 		expect(throne.y).toBeCloseTo(host.y + host.h, 6);
 
 		const ledge = parts.find(part => part.tag === "cornice_tier3");
-		expect(ledge?.w).toBeCloseTo(host.w + 20, 6);
+		expect(ledge?.w).toBeCloseTo(host.w + 2, 6);
 	});
 
 	it("refuses a door on an elevated part", async () => {
@@ -107,8 +110,12 @@ describe("scene3d", () => {
 
 		const written = await Bun.file(path).text();
 		expect(written).toContain("THREE.Scene");
-		// 3 massing tiers plus a 6x5 window grid are boxes; the mast is a cylinder
-		expect(written.match(/add\(new THREE\.BoxGeometry/g)).toHaveLength(3 + 30);
+		// three solid parts and no per-pane meshes: the 6x5 grid on all four facades
+		// is 6 rows x (5 front + 3 side + 5 back + 3 side) = 96 instances
+		expect(written.match(/add\(new THREE\.BoxGeometry/g)).toHaveLength(3);
+		expect(written).toContain("new THREE.InstancedMesh");
+		const panes = JSON.parse(/const litWindows = (\[.*?\]);/s.exec(written)![1]!) as number[][];
+		expect(panes).toHaveLength(6 * (5 + 3 + 5 + 3));
 		expect(written.match(/add\(new THREE\.CylinderGeometry/g)).toHaveLength(1);
 		await Bun.write(path, "");
 	});
@@ -347,7 +354,7 @@ describe("scene3d", () => {
 			const res = await run(tool, { op: "windows", on: tier, rows: 5, cols: 6 });
 			expect(res.isError).toBe(false);
 		}
-		await run(tool, { op: "cornice", on: "tier3", height: 6, overhang: 4, material: "metal" });
+		await run(tool, { op: "cornice", on: "tier3", height: 6, overhang: 1, material: "metal" });
 		// roof access: a bulkhead on the top tier with a door at its base
 		await run(tool, {
 			op: "part",
@@ -372,7 +379,16 @@ describe("scene3d", () => {
 			d: 1,
 			material: "accent",
 		});
-		await run(tool, { op: "part", tag: "mast", on: "penthouse", shape: "cylinder", w: 4, h: 40, d: 4, material: "metal" });
+		await run(tool, {
+			op: "part",
+			tag: "mast",
+			on: "penthouse",
+			shape: "cylinder",
+			w: 4,
+			h: 40,
+			d: 4,
+			material: "metal",
+		});
 
 		const view = await run(tool, { op: "view" });
 		const parts = view.details?.parts ?? [];
@@ -399,10 +415,23 @@ describe("scene3d", () => {
 		const emitted = await run(tool, { op: "emit", path });
 		expect(emitted.isError).toBe(false);
 		const html = await Bun.file(path).text();
-		// exterior only: no cutaway was requested, so the page is a closed tower
+		// exterior only: no cutaway was requested, so the page is a closed tower, and the
+		// three window grids are instanced rather than one mesh per pane
 		expect(html).toContain("THREE.CylinderGeometry");
-		expect(html.match(/add\(new THREE\.BoxGeometry/g)?.length ?? 0).toBeGreaterThan(90);
+		const panes = JSON.parse(/const litWindows = (\[.*?\]);/s.exec(html)![1]!) as number[][];
+		expect(panes.length).toBeGreaterThan(90);
+		expect(html.match(/add\(new THREE\.BoxGeometry/g)?.length ?? 0).toBeLessThan(10);
 		await Bun.write(path, "");
+	});
+
+	it("places a figure group", async () => {
+		const tool = makeTool();
+		const res = await run(tool, { op: "figure", tag: "crowd_a", x: 12, z: -8, height: 8 });
+		expect(res.isError).toBe(false);
+		const parts = res.details?.parts ?? [];
+		expect(parts.length).toBeGreaterThan(10);
+		expect(parts.every(part => part.tag.startsWith("crowd_a_"))).toBe(true);
+		expect(parts.find(part => part.tag === "crowd_a_figure_head")?.x).toBeCloseTo(12, 6);
 	});
 
 	it("clears the scratchpad on reset", async () => {
@@ -410,5 +439,369 @@ describe("scene3d", () => {
 		await run(tool, { op: "massing", tiers: 3, baseWidth: 100, taper: 0.8, totalHeight: 400 });
 		const cleared = await run(tool, { op: "reset" });
 		expect(cleared.details?.parts).toHaveLength(0);
+	});
+
+	it("keeps explicit x/z when a part attaches to the ground", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "ground", x: 0, y: 0, z: 0, w: 200, h: 0.2, d: 200 });
+		const res = await run(tool, {
+			op: "part",
+			tag: "brownstone",
+			on: "ground",
+			x: 15,
+			y: 0,
+			z: -30,
+			w: 6,
+			h: 10,
+			d: 12,
+		});
+		expect(res.isError).toBe(false);
+		const part = res.details?.parts.find(p => p.tag === "brownstone");
+		expect(part?.x).toBe(15);
+		expect(part?.z).toBe(-30);
+		// the reply exposes the placement instead of only the y value
+		expect(res.text).toContain("at x=15.0");
+		expect(res.text).toContain("y 0.0..10.0");
+	});
+
+	it("rejects a part that names a host but does not touch it", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "ground", x: 0, y: 0, z: 0, w: 100, h: 0.2, d: 100 });
+		const res = await run(tool, { op: "part", tag: "canopy", on: "ground", y: 5, w: 3, h: 2, d: 3 });
+		expect(res.isError).toBe(true);
+		expect(res.text).toContain("does not touch");
+	});
+
+	it("defaults the dimensions a round shape does not distinguish", async () => {
+		const tool = makeTool();
+		const sphere = await run(tool, { op: "part", tag: "head", shape: "sphere", x: 0, y: 0, z: 0, w: 0.6 });
+		expect(sphere.isError).toBe(false);
+		const capsule = await run(tool, {
+			op: "part",
+			tag: "arm",
+			shape: "capsule",
+			x: 2,
+			y: 0,
+			z: 0,
+			w: 0.3,
+			h: 2,
+		});
+		expect(capsule.isError).toBe(false);
+		const parts = capsule.details?.parts ?? [];
+		expect(parts.find(p => p.tag === "head")?.d).toBeCloseTo(0.6, 6);
+		expect(parts.find(p => p.tag === "arm")?.d).toBeCloseTo(0.3, 6);
+	});
+
+	it("treats a slab within the ground tolerance as grounded", async () => {
+		const tool = makeTool();
+		const sidewalk = await run(tool, {
+			op: "part",
+			tag: "sidewalk",
+			x: 10,
+			y: 0.18,
+			z: 0,
+			w: 4,
+			h: 0.08,
+			d: 94,
+		});
+		expect(sidewalk.isError).toBe(false);
+		const check = await run(tool, { op: "validate" });
+		expect(check.text).not.toContain("unparented");
+		const emitted = await run(tool, { op: "emit", path: `/tmp/ground-${process.pid}.html` });
+		expect(emitted.isError).toBe(false);
+	});
+
+	it("places multiple buildings in one scene", async () => {
+		const tool = makeTool();
+		const a = await run(tool, { op: "building", tag: "brown_a", x: 15, z: -15, w: 6, d: 12, storeys: 2 });
+		expect(a.isError).toBe(false);
+		const b = await run(tool, { op: "building", tag: "brown_b", x: -15, z: 20, w: 6, d: 12, storeys: 2 });
+		expect(b.isError).toBe(false);
+		const parts = b.details?.parts ?? [];
+		expect(parts.every(part => part.tag.startsWith("brown_a_") || part.tag.startsWith("brown_b_"))).toBe(true);
+		expect(parts.find(part => part.tag === "brown_a_b_foundation")?.x).toBeCloseTo(15, 6);
+		expect(parts.find(part => part.tag === "brown_b_b_foundation")?.x).toBeCloseTo(-15, 6);
+		const emitted = await run(tool, { op: "emit", path: `/tmp/city-${process.pid}.html` });
+		expect(emitted.isError).toBe(false);
+	});
+
+	it("places multiple massing groups and remaps their tier tags", async () => {
+		const tool = makeTool();
+		const a = await run(tool, {
+			op: "massing",
+			tag: "tower_a",
+			x: 10,
+			z: -10,
+			tiers: 2,
+			baseWidth: 100,
+			totalHeight: 300,
+		});
+		expect(a.isError).toBe(false);
+		const b = await run(tool, {
+			op: "massing",
+			tag: "tower_b",
+			x: -40,
+			z: 30,
+			tiers: 2,
+			baseWidth: 80,
+			totalHeight: 240,
+		});
+		expect(b.isError).toBe(false);
+		const parts = b.details?.parts ?? [];
+		const tier = parts.find(part => part.tag === "tower_a_tier1");
+		expect(tier?.x).toBeCloseTo(10, 6);
+		expect(tier?.z).toBeCloseTo(-10, 6);
+		expect(parts.find(part => part.tag === "tower_b_tier1")?.x).toBeCloseTo(-40, 6);
+	});
+
+	it("batches several parts in one call", async () => {
+		const tool = makeTool();
+		const res = await run(tool, {
+			op: "part",
+			parts: [
+				{ tag: "lamp_a", x: 1, y: 0, z: 0, w: 0.3, h: 5, d: 0.3 },
+				{ tag: "lamp_b", x: 2, y: 0, z: 0, w: 0.3, h: 5, d: 0.3 },
+				{ tag: "lamp_c", x: 3, y: 0, z: 0, w: 0.3, h: 5, d: 0.3 },
+			],
+		});
+		expect(res.isError).toBe(false);
+		expect(res.details?.parts).toHaveLength(3);
+		expect(res.text.match(/lamp_/g)).toHaveLength(3);
+	});
+
+	it("rotates a part about Y", async () => {
+		const tool = makeTool();
+		const res = await run(tool, {
+			op: "part",
+			tag: "panel",
+			x: 0,
+			y: 0,
+			z: 0,
+			w: 2,
+			h: 1,
+			d: 0.2,
+			rotY: 90,
+		});
+		expect(res.isError).toBe(false);
+		expect(res.details?.parts[0]?.rot).toEqual([0, 90, 0]);
+	});
+
+	it("embeds the preview camera presets in the emitted page", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "block", x: 0, y: 0, z: 0, w: 4, h: 6, d: 4 });
+		const path = `/tmp/preview-${process.pid}.html`;
+		const res = await run(tool, { op: "emit", path });
+		const html = await Bun.file(path).text();
+		expect(html).toContain("__scene3d_view");
+		expect(html).toContain("__scene3d_started");
+		expect(res.text).toContain("preview=true");
+		await Bun.write(path, "");
+	});
+
+	it("carves a real opening through a wall", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "wall", x: 0, y: 0, z: 0, w: 12, h: 4, d: 1 });
+		const carved = await run(tool, { op: "carve", on: "wall", width: 2, height: 3, bottom: 0.5 });
+		expect(carved.isError).toBe(false);
+		const parts = carved.details?.parts ?? [];
+		expect(parts.some(part => part.tag === "wall")).toBe(false);
+		expect(parts.filter(part => part.tag.startsWith("wall_cut"))).toHaveLength(4);
+		// the opening is empty space: no piece spans its rectangle
+		const covers = parts.some(
+			part => Math.abs(part.x) < 1 && part.y < 3.5 && part.y + part.h > 0.5 && Math.abs(part.z) < 0.5,
+		);
+		expect(covers).toBe(false);
+		const check = await run(tool, { op: "validate" });
+		expect(check.text).toContain("no structural problems");
+	});
+
+	it("keeps the wall behind a blind niche on every face", async () => {
+		for (const side of ["front", "back", "left", "right"] as const) {
+			const tool = makeTool();
+			await run(tool, { op: "part", tag: "wall", x: 0, y: 0, z: 0, w: 6, h: 4, d: 6 });
+			const carved = await run(tool, {
+				op: "carve",
+				on: "wall",
+				width: 2,
+				height: 2,
+				depth: 0.6,
+				side,
+			});
+			expect(carved.isError).toBe(false);
+			const pieces = (carved.details?.parts ?? []).filter(part => part.tag.startsWith("wall_cut"));
+			expect(pieces).toHaveLength(5);
+			// every piece is a real volume
+			expect(pieces.every(piece => piece.w > 0.01 && piece.h > 0.01 && piece.d > 0.01)).toBe(true);
+		}
+	});
+
+	it("slices a box into a ramp", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "plinth", x: 0, y: 0, z: 0, w: 10, h: 4, d: 20 });
+		const sliced = await run(tool, { op: "slice", on: "plinth", side: "front", drop: 3 });
+		expect(sliced.isError).toBe(false);
+		const ramp = sliced.details?.parts.find(part => part.tag === "plinth");
+		expect(ramp?.shape).toBe("wedge");
+		expect(ramp?.high).toBe("back");
+		expect(ramp?.lift).toBeCloseTo(1, 6);
+
+		const path = `/tmp/ramp-${process.pid}.html`;
+		const emitted = await run(tool, { op: "emit", path });
+		expect(emitted.isError).toBe(false);
+		expect(await Bun.file(path).text()).toContain("THREE.ExtrudeGeometry");
+		await Bun.write(path, "");
+	});
+
+	it("curves a run of segments along an arc", async () => {
+		const tool = makeTool();
+		const res = await run(tool, {
+			op: "curve",
+			tag: "kerb",
+			segments: 8,
+			radius: 12,
+			sweep: 90,
+			h: 1,
+			d: 1,
+			material: "stone",
+		});
+		expect(res.isError).toBe(false);
+		const parts = res.details?.parts ?? [];
+		expect(parts).toHaveLength(8);
+		for (const part of parts) {
+			expect(Math.hypot(part.x, part.z)).toBeCloseTo(12, 3);
+			expect(part.rot?.[1]).toBeDefined();
+		}
+		const check = await run(tool, { op: "validate" });
+		expect(check.text).toContain("no structural problems");
+	});
+
+	it("normalises a 0x colour and rejects a colour three.js would render white", async () => {
+		const tool = makeTool();
+		const ok = await run(tool, {
+			op: "part",
+			tag: "slab",
+			x: 0,
+			y: 0,
+			z: 0,
+			w: 4,
+			h: 1,
+			d: 4,
+			material: "accent",
+			color: "0x8B7355",
+		});
+		expect(ok.isError).toBe(false);
+		expect(ok.details?.parts[0]?.color).toBe("#8b7355");
+
+		const path = `/tmp/colour-${process.pid}.html`;
+		const emitted = await run(tool, { op: "emit", path });
+		expect(emitted.isError).toBe(false);
+		expect(await Bun.file(path).text()).toContain('color:"#8b7355"');
+		await Bun.write(path, "");
+
+		const bad = await run(tool, {
+			op: "part",
+			tag: "other",
+			x: 8,
+			y: 0,
+			z: 0,
+			w: 4,
+			h: 1,
+			d: 4,
+			material: "accent",
+			color: "brownish",
+		});
+		expect(bad.isError).toBe(true);
+		expect(bad.text).toContain("hex colour");
+	});
+
+	it("builds a coherent city in one call: lots, facades, parks, no overlaps", async () => {
+		const tool = makeTool();
+		const res = await run(tool, { op: "city", blocks: 3, seed: 7 });
+		expect(res.isError).toBe(false);
+		const parts = res.details?.parts ?? [];
+		expect(parts.length).toBeGreaterThan(40);
+		expect(parts.length).toBeLessThanOrEqual(600);
+
+		// the tool's own coherence gates agree with the layout
+		const check = await run(tool, { op: "validate" });
+		expect(check.text).toContain("no structural problems");
+
+		// multiple buildings per block, every one with a facade grid
+		const buildings = parts.filter(part => part.tag.endsWith("_tier1"));
+		expect(buildings.length).toBeGreaterThan(10);
+		expect(buildings.every(part => part.detail !== undefined)).toBe(true);
+
+		// no two buildings share a footprint
+		const footprints = buildings.map(part => ({
+			x0: part.x - part.w / 2,
+			x1: part.x + part.w / 2,
+			z0: part.z - part.d / 2,
+			z1: part.z + part.d / 2,
+		}));
+		for (let i = 0; i < footprints.length; i++) {
+			for (let j = i + 1; j < footprints.length; j++) {
+				const a = footprints[i]!;
+				const b = footprints[j]!;
+				const overlaps = Math.min(a.x1, b.x1) > Math.max(a.x0, b.x0) && Math.min(a.z1, b.z1) > Math.max(a.z0, b.z0);
+				expect(overlaps).toBe(false);
+			}
+		}
+
+		// the park is a park: ground, trees and benches, no building on it
+		expect(parts.some(part => part.tag.endsWith("_park"))).toBe(true);
+		expect(parts.some(part => part.tag.includes("_park_tier"))).toBe(false);
+		expect(parts.some(part => part.tag.includes("_park_tree_"))).toBe(true);
+	});
+
+	it("rebuilds the same city from the same seed", async () => {
+		const fingerprint = (res: {
+			details?: { parts?: readonly { tag: string; x: number; z: number; h: number }[] };
+		}) =>
+			(res.details?.parts ?? []).map(
+				part => `${part.tag}@${part.x.toFixed(3)},${part.z.toFixed(3)}h${part.h.toFixed(3)}`,
+			);
+		const a = await run(makeTool(), { op: "city", blocks: 2, seed: 11 });
+		const b = await run(makeTool(), { op: "city", blocks: 2, seed: 11 });
+		const c = await run(makeTool(), { op: "city", blocks: 2, seed: 12 });
+		expect(fingerprint(a)).toEqual(fingerprint(b));
+		expect(fingerprint(a)).not.toEqual(fingerprint(c));
+	});
+
+	it("flags two masses in the same volume", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "block", x: 0, y: 0, z: 0, w: 20, h: 30, d: 20 });
+		await run(tool, { op: "part", tag: "tower", x: 0, y: 0, z: 0, w: 8, h: 60, d: 8 });
+		const res = await run(tool, { op: "validate" });
+		expect(res.text).toContain("overlap");
+		expect(res.text).toContain("block/tower");
+	});
+
+	it("drops an exact duplicate part on emit", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "slab_a", x: 0, y: 0, z: 0, w: 4, h: 1, d: 4 });
+		await run(tool, { op: "part", tag: "slab_b", x: 0, y: 0, z: 0, w: 4, h: 1, d: 4 });
+		const check = await run(tool, { op: "validate" });
+		expect(check.text).toContain("duplicate");
+
+		const path = `/tmp/duplicate-${process.pid}.html`;
+		const res = await run(tool, { op: "emit", path });
+		expect(res.isError).toBe(false);
+		expect(res.text).toContain("dropped 1 duplicate part");
+		expect(res.details?.parts).toHaveLength(1);
+		await Bun.write(path, "");
+	});
+
+	it("emits a walk camera and instanced glazing", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "city", blocks: 2, seed: 3 });
+		const path = `/tmp/walk-${process.pid}.html`;
+		const res = await run(tool, { op: "emit", path });
+		expect(res.isError).toBe(false);
+		const html = await Bun.file(path).text();
+		expect(html).toContain("requestPointerLock");
+		expect(html).toContain('keys.has("w")');
+		expect(html).toContain("new THREE.InstancedMesh");
+		expect(html).toContain("__scene3d_view");
+		await Bun.write(path, "");
 	});
 });
