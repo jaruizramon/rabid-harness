@@ -15,7 +15,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getAgentDir } from "@rabid/utils";
-import { launchHeadlessBrowser, removeUserDataDir } from "../tools/browser/launch";
+import { screenshotHtmlFile } from "../tools/browser/screenshot-html";
 import type { VisualArtifact } from "./collect";
 
 export type WebpagePreview =
@@ -24,50 +24,10 @@ export type WebpagePreview =
 
 const SCREENSHOT_WIDTH = 1280;
 const SCREENSHOT_HEIGHT = 900;
-const SCREENSHOT_TIMEOUT_MS = 20_000;
 const PREVIEW_CACHE_DIR = "artifact-previews";
-
-/** One screenshot at a time: each launch owns a browser process and profile. */
-let screenshotQueue: Promise<unknown> = Promise.resolve();
-
-function serializeScreenshot<T>(task: () => Promise<T>): Promise<T> {
-	const next = screenshotQueue.then(task, task);
-	screenshotQueue = next.catch(() => undefined);
-	return next;
-}
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
-}
-
-/** A loopback static server rooted at `root`, for the page and its relative assets. */
-function serveArtifactDirectory(root: string): { readonly url: string; stop(): void } {
-	const rootPath = path.resolve(root);
-	const server = Bun.serve({
-		hostname: "127.0.0.1",
-		port: 0,
-		async fetch(request) {
-			const url = new URL(request.url);
-			let relative = decodeURIComponent(url.pathname).replace(/^\/+/, "");
-			if (relative.length === 0) relative = "index.html";
-			const target = path.resolve(rootPath, relative);
-			if (target !== rootPath && !target.startsWith(`${rootPath}${path.sep}`)) {
-				return new Response("Forbidden", { status: 403 });
-			}
-			try {
-				const real = await fs.realpath(target);
-				if (real !== rootPath && !real.startsWith(`${rootPath}${path.sep}`)) {
-					return new Response("Forbidden", { status: 403 });
-				}
-				const stat = await fs.stat(real);
-				if (!stat.isFile()) return new Response("Not found", { status: 404 });
-				return new Response(Bun.file(real));
-			} catch {
-				return new Response("Not found", { status: 404 });
-			}
-		},
-	});
-	return { url: server.url.href, stop: () => server.stop(true) };
 }
 
 /** Path of the cached screenshot for `htmlPath` at its current content version. */
@@ -89,34 +49,17 @@ export async function loadWebpagePreview(artifact: VisualArtifact, refresh = fal
 				// missing cache: render below
 			}
 		}
-		return await serializeScreenshot(async () => {
-			const server = serveArtifactDirectory(path.dirname(artifact.path));
-			const { browser, userDataDir } = await launchHeadlessBrowser({
-				headless: true,
-				viewport: { width: SCREENSHOT_WIDTH, height: SCREENSHOT_HEIGHT, deviceScaleFactor: 1 },
-			});
-			try {
-				const page = await browser.newPage();
-				page.setDefaultTimeout(SCREENSHOT_TIMEOUT_MS);
-				await page.goto(`${server.url}${encodeURIComponent(path.basename(artifact.path))}`, {
-					waitUntil: "load",
-					timeout: SCREENSHOT_TIMEOUT_MS,
-				});
-				// Wait for fonts, the main late-layout dependency after `load`.
-				await page.evaluate("document.fonts.ready.then(() => true)");
-				const png = await page.screenshot({ type: "png", fullPage: false });
-				try {
-					await Bun.write(cachePath, png);
-				} catch {
-					// A read-only cache still returns the screenshot.
-				}
-				return { status: "ready", png, cachePath };
-			} finally {
-				await browser.close().catch(() => undefined);
-				if (userDataDir) await removeUserDataDir(userDataDir);
-				server.stop();
-			}
+		const [shot] = await screenshotHtmlFile(artifact.path, {
+			width: SCREENSHOT_WIDTH,
+			height: SCREENSHOT_HEIGHT,
 		});
+		if (!shot) throw new Error("the page produced no screenshot");
+		try {
+			await Bun.write(cachePath, shot.png);
+		} catch {
+			// A read-only cache still returns the screenshot.
+		}
+		return { status: "ready", png: shot.png, cachePath };
 	} catch (error) {
 		return { status: "error", message: errorMessage(error) };
 	}
