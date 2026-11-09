@@ -299,6 +299,24 @@ export function compactImageMarkers(
 	return { text: rewritten, keep: keep.map(n => n - 1) };
 }
 
+/**
+ * Markers that point past the images actually attached. `compactImageMarkers` leaves
+ * an unmatched marker alone, so a draft that lost its payload (restore, model switch,
+ * interrupted paste) submits `[Image #1]` with no image behind it and the model goes
+ * hunting for an attachment that does not exist.
+ */
+export function missingAttachmentMarkers(text: string, imageCount: number): string[] {
+	const missing = new Set<string>();
+	const scanner = new RegExp(VISION_MARKER_REGEX.source, "g");
+	for (;;) {
+		const match = scanner.exec(text);
+		if (match === null) break;
+		const index = Number(match[2]);
+		if (index > imageCount) missing.add(`[${match[1]} #${index}]`);
+	}
+	return [...missing];
+}
+
 /** Attachment kinds understood by placeholder renderers. */
 export type PlaceholderKind = "image" | "video" | "paste";
 

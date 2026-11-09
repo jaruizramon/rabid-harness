@@ -29,6 +29,7 @@ import { TreeSelectorComponent } from "@rabid/tui/overlays/tree-selector";
 import {
 	chipLabel,
 	compactImageMarkers,
+	missingAttachmentMarkers,
 	formatVisionMarker,
 	shiftImageMarkers,
 } from "@rabid/tui/prompt/composer-attachments";
@@ -964,6 +965,17 @@ export class InputController {
 			const armedBareCommand =
 				armed && armed.sessionId === this.ctx.sessionManager.getSessionId() ? armed.text : undefined;
 			text = this.#compactDraftImages(text.trim());
+			// A marker with no payload behind it is a dangling reference. Sending it makes
+			// the model hunt for `attachment://N` (and improvise) instead of saying the
+			// image is gone; block the submit and name what is missing.
+			const dangling = missingAttachmentMarkers(text, this.ctx.editor.pendingImages.length);
+			if (dangling.length > 0) {
+				this.ctx.showStatus(
+					`${dangling.join(", ")} ${dangling.length === 1 ? "has" : "have"} no attached data — paste the image again`,
+				);
+				this.ctx.ui.requestRender();
+				return;
+			}
 			const hasPendingImages = this.ctx.editor.pendingImages.length > 0;
 			if ((!isSettingsInitialized() || cfgEmojiAutocomplete.get(settings)) && text) text = expandEmoticons(text);
 

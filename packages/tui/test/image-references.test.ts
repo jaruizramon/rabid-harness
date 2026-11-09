@@ -6,6 +6,7 @@ import {
 	collapseSkillTokens,
 	compactImageMarkers,
 	composerTokenRegex,
+	missingAttachmentMarkers,
 	modelMentionChipLabel,
 	type PlaceholderKind,
 	renderPlaceholders,
@@ -271,5 +272,19 @@ describe("shiftImageMarkers", () => {
 
 	it("never touches Paste markers", () => {
 		expect(shiftImageMarkers("[Image #1] [Paste #1, +5 lines]", 2)).toBe("[Image #3] [Paste #1, +5 lines]");
+	});
+});
+
+describe("missingAttachmentMarkers", () => {
+	it("names a marker whose image payload the draft lost", () => {
+		expect(missingAttachmentMarkers("[Image #1, 560x1272] render this", 0)).toEqual(["[Image #1]"]);
+	});
+
+	it("ignores markers backed by an attachment", () => {
+		expect(missingAttachmentMarkers("[Image #1] and [Image #2]", 2)).toEqual([]);
+	});
+
+	it("names only the markers past the attached count", () => {
+		expect(missingAttachmentMarkers("[Image #1] then [Image #3]", 2)).toEqual(["[Image #3]"]);
 	});
 });
