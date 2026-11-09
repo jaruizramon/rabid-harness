@@ -753,6 +753,33 @@ describe("scene3d", () => {
 		expect(parts.some(part => part.tag.includes("_park_tree_"))).toBe(true);
 	});
 
+	it("lays a rectangular grid in one call", async () => {
+		const tool = makeTool();
+		const res = await run(tool, { op: "city", blocksX: 5, blocksZ: 2, seed: 4, parks: 0 });
+		expect(res.isError).toBe(false);
+		expect(res.text).toContain("5x2");
+		const parts = res.details?.parts ?? [];
+		const pads = parts.filter(part => /_block_\d+_\d+$/.test(part.tag));
+		expect(pads).toHaveLength(10);
+		const check = await run(tool, { op: "validate" });
+		expect(check.text).toContain("no structural problems");
+	});
+
+	it("fits a 17x9 district in one call", async () => {
+		const tool = makeTool();
+		const res = await run(tool, { op: "city", blocksX: 17, blocksZ: 9, seed: 2, density: 1 });
+		expect(res.isError).toBe(false);
+		const parts = res.details?.parts ?? [];
+		expect(parts.length).toBeGreaterThan(400);
+		expect(parts.length).toBeLessThanOrEqual(3000);
+		// the grid is complete: every block is a pad or a park
+		const pads = parts.filter(part => /_block_\d+_\d+$/.test(part.tag));
+		const parks = parts.filter(part => part.tag.endsWith("_park"));
+		expect(pads.length + parks.length).toBe(153);
+		const check = await run(tool, { op: "validate" });
+		expect(check.text).toContain("no structural problems");
+	});
+
 	it("rebuilds the same city from the same seed", async () => {
 		const fingerprint = (res: {
 			details?: { parts?: readonly { tag: string; x: number; z: number; h: number }[] };

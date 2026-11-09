@@ -37,8 +37,10 @@ const MAX_CELLS = 600;
  * the cap protects hand-built scenes from runaway batches, not the generator.
  */
 const MAX_PARTS = 600;
-/** Block-grid limits for `city`; 8x8 already exceeds the part budget before furniture. */
-const MAX_BLOCKS = 8;
+/** Block-grid limits for `city`: 24 a side is a large district, still one call. */
+const MAX_BLOCKS = 24;
+/** Scene ceiling for a generated city; the model never types these parts. */
+const MAX_CITY_PARTS = 3000;
 /** Floor-to-floor used by the city generator: real mid-rise, and the facade pitch follows it. */
 const CITY_STOREY = 3.6;
 /**
@@ -99,7 +101,9 @@ const scene3dSchema = type({
 	"bays?": type("number").describe("building: window bays per facade, overriding windowSpacing"),
 	"fingers?": type("boolean").describe("figure: emit phalanges (default true)"),
 	"face?": type("boolean").describe("figure: emit eyes, nose and ears (default true)"),
-	"blocks?": type("number").describe(`city: blocks per side, 1-${MAX_BLOCKS} (default 4)`),
+	"blocks?": type("number").describe(`city: square grid of blocks per side, 1-${MAX_BLOCKS} (default 4)`),
+	"blocksX?": type("number").describe(`city: blocks along x, 1-${MAX_BLOCKS}; overrides the square grid`),
+	"blocksZ?": type("number").describe(`city: blocks along z, 1-${MAX_BLOCKS}; overrides the square grid`),
 	"blockSize?": type("number").describe("city: block edge in scene units, 30-160 (default 70)"),
 	"streetWidth?": type("number").describe("city: street width in scene units, 8-40 (default 18)"),
 	"seed?": type("number").describe("city: layout seed; the same seed always builds the same city (default 1)"),
@@ -248,6 +252,8 @@ interface SceneState {
 	parts: Scene3DPart[];
 	/** the resolved style of the current massing, so later pieces keep its proportions */
 	style?: ResolvedStyle;
+	/** scene part ceiling; `city` raises it for a large grid */
+	limit: number;
 }
 
 const SCENES = new WeakMap<ToolSession, SceneState>();
@@ -255,7 +261,7 @@ const SCENES = new WeakMap<ToolSession, SceneState>();
 function stateFor(session: ToolSession): SceneState {
 	let state = SCENES.get(session);
 	if (!state) {
-		state = { parts: [] };
+		state = { parts: [], limit: MAX_PARTS };
 		SCENES.set(session, state);
 	}
 	return state;
@@ -1984,28 +1990,40 @@ function buildCity(state: SceneState, params: Scene3DParams): string {
 	if (state.parts.some(part => part.tag.startsWith(`${namespace}_`))) {
 		throw new Error(`tag "${namespace}" is already used; pass a different tag`);
 	}
-	const blocks = Math.trunc(finite(params.blocks, "blocks", 4));
+	const square = Math.trunc(finite(params.blocks, "blocks", 4));
+	const blocksX = Math.trunc(finite(params.blocksX, "blocksX", square));
+	const blocksZ = Math.trunc(finite(params.blocksZ, "blocksZ", square));
 	const blockSize = finite(params.blockSize, "blockSize", 70);
 	const streetWidth = finite(params.streetWidth, "streetWidth", 18);
 	const seed = Math.trunc(finite(params.seed, "seed", 1));
 	const parks = Math.trunc(finite(params.parks, "parks", 1));
 	const density = finite(params.density, "density", 0.9);
-	if (blocks < 1 || blocks > MAX_BLOCKS) throw new Error(`blocks must be 1-${MAX_BLOCKS}`);
+	if (blocksX < 1 || blocksX > MAX_BLOCKS || blocksZ < 1 || blocksZ > MAX_BLOCKS) {
+		throw new Error(`blocksX and blocksZ must be 1-${MAX_BLOCKS}`);
+	}
 	if (blockSize < 30 || blockSize > 160) throw new Error("blockSize must be 30-160");
 	if (streetWidth < 8 || streetWidth > 40) throw new Error("streetWidth must be 8-40");
-	if (parks < 0 || parks > blocks * blocks) throw new Error(`parks must be 0-${blocks * blocks}`);
+	const total = blocksX * blocksZ;
+	if (parks < 0 || parks > total) throw new Error(`parks must be 0-${total}`);
 	if (density < 0.2 || density > 1) throw new Error("density must be 0.2-1");
 	const detail: "none" | "openings" | "relief" =
 		params.detail === "none" ? "none" : params.detail === "relief" ? "relief" : "openings";
+	// a big grid is still one call: its scene cap grows with the plan, up to a ceiling
+	// that keeps the emitted page loadable
+	const cap = Math.min(MAX_CITY_PARTS, Math.max(MAX_PARTS, total * 18));
 
 	const rng = mulberry32(seed);
 	const pitch = blockSize + streetWidth;
-	const span = blocks * pitch + streetWidth;
+	const spanX = blocksX * pitch + streetWidth;
+	const spanZ = blocksZ * pitch + streetWidth;
 	const originX = finite(params.x, "x", 0);
 	const originZ = finite(params.z, "z", 0);
-	const half = span / 2;
-	const streetAt = (index: number) => -half + streetWidth / 2 + index * pitch;
-	const blockAt = (index: number) => -half + streetWidth + blockSize / 2 + index * pitch;
+	const halfX = spanX / 2;
+	const halfZ = spanZ / 2;
+	const streetAtX = (index: number) => -halfX + streetWidth / 2 + index * pitch;
+	const streetAtZ = (index: number) => -halfZ + streetWidth / 2 + index * pitch;
+	const blockAtX = (index: number) => -halfX + streetWidth + blockSize / 2 + index * pitch;
+	const blockAtZ = (index: number) => -halfZ + streetWidth + blockSize / 2 + index * pitch;
 	// sidewalk band between curb and building line; alleys keep neighbouring lots apart
 	const frontage = Math.max(2.4, blockSize * 0.055);
 	const alley = Math.max(2.2, blockSize * 0.04);
@@ -2014,44 +2032,57 @@ function buildCity(state: SceneState, params: Scene3DParams): string {
 
 	// parks take the blocks closest to the centre, so a small city always has a green heart
 	const parkSet = new Set<string>();
-	const ranked = Array.from({ length: blocks * blocks }, (_, index) => {
-		const i = Math.floor(index / blocks);
-		const j = index % blocks;
-		return { i, j, distance: Math.hypot(blockAt(i), blockAt(j)) };
+	const ranked = Array.from({ length: total }, (_, index) => {
+		const i = Math.floor(index / blocksZ);
+		const j = index % blocksZ;
+		return { i, j, distance: Math.hypot(blockAtX(i), blockAtZ(j)) };
 	}).sort((a, b) => a.distance - b.distance || a.i - b.i || a.j - b.j);
-	for (const entry of ranked.slice(0, parks)) parkSet.add(`${entry.i},${entry.j}`);
+	// spread the parks out: two adjacent green blocks read as one plaza, not a city
+	for (const entry of ranked) {
+		if (parkSet.size >= parks) break;
+		const tooClose = [...parkSet].some(key => {
+			const [pi, pj] = key.split(",").map(Number);
+			return Math.abs(pi! - entry.i) + Math.abs(pj! - entry.j) < 2;
+		});
+		if (!tooClose) parkSet.add(`${entry.i},${entry.j}`);
+	}
+	for (const entry of ranked) {
+		if (parkSet.size >= parks) break;
+		parkSet.add(`${entry.i},${entry.j}`);
+	}
 	// the tallest building is a decision, not a dice roll: the block nearest the
 	// centre that is not a park becomes one whole-block landmark
 	const landmark = ranked.find(entry => !parkSet.has(`${entry.i},${entry.j}`));
 
 	// one slab per corridor; the two directions differ by 1 cm so the intersection
 	// never carries two coplanar top faces
-	for (let index = 0; index <= blocks; index++) {
-		const at = streetAt(index);
+	for (let index = 0; index <= blocksZ; index++) {
 		state.parts.push({
-			tag: `${namespace}_street_x_${index}`,
+			tag: `${namespace}_street_ew_${index}`,
 			shape: "box",
 			x: originX,
 			y: 0,
-			z: originZ + at,
+			z: originZ + streetAtZ(index),
 			// each direction stops 2 cm short of the boundary so the two grids never
 			// present coincident end caps at the same plane
-			w: span - 0.04,
+			w: spanX - 0.04,
 			h: 0.12,
 			d: streetWidth,
 			material: "accent",
 			color: "#343a42",
 			ground: true,
 		});
+	}
+	for (let index = 0; index <= blocksX; index++) {
 		state.parts.push({
-			tag: `${namespace}_street_z_${index}`,
+			tag: `${namespace}_street_ns_${index}`,
 			shape: "box",
-			x: originX + at,
+			x: originX + streetAtX(index),
 			y: 0,
 			z: originZ,
 			w: streetWidth,
 			h: 0.11,
-			d: span - 0.04,
+			d: spanZ - 0.04,
 			material: "accent",
 			color: "#343a42",
 			ground: true,
@@ -2065,17 +2096,17 @@ function buildCity(state: SceneState, params: Scene3DParams): string {
 	let tallest = 0;
 	let trees = 0;
 	const parkCentres: string[] = [];
-	const maxDistance = Math.hypot(half, half) || 1;
+	const maxDistance = Math.hypot(halfX, halfZ) || 1;
 	// plan lots against the part budget up front: when the grid is large, blocks take
 	// fewer lots each instead of leaving a third of the pads bare
-	const fixedCost = blocks * blocks + Math.min(parks, blocks * blocks) * 12;
-	const affordable = Math.max(1, Math.floor((MAX_PARTS - state.parts.length - fixedCost - 8) / 4.5));
-	const lotCap = Math.max(1, Math.min(4, Math.floor(affordable / (blocks * blocks))));
+	const fixedCost = total + Math.min(parks, total) * 12;
+	const affordable = Math.max(1, Math.floor((cap - state.parts.length - fixedCost - 8) / 4.5));
+	const lotCap = Math.max(1, Math.min(4, Math.floor(affordable / total)));
 
-	for (let i = 0; i < blocks; i++) {
-		for (let j = 0; j < blocks; j++) {
-			const x = originX + blockAt(i);
-			const z = originZ + blockAt(j);
+	for (let i = 0; i < blocksX; i++) {
+		for (let j = 0; j < blocksZ; j++) {
+			const x = originX + blockAtX(i);
+			const z = originZ + blockAtZ(j);
 			const padTag = `${namespace}_block_${i}_${j}`;
 			if (parkSet.has(`${i},${j}`)) {
 				windowCells += addCityPark(state, { tag: `${padTag}_park`, x, z, size: blockSize, rng });
@@ -2114,7 +2145,7 @@ function buildCity(state: SceneState, params: Scene3DParams): string {
 					skippedLots++;
 					continue;
 				}
-				if (state.parts.length + 6 > MAX_PARTS) {
+				if (state.parts.length + 6 > cap) {
 					skippedLots++;
 					continue;
 				}
@@ -2157,11 +2188,11 @@ function buildCity(state: SceneState, params: Scene3DParams): string {
 
 	// street furniture in the sidewalk band, only while the part budget allows
 	let lamps = 0;
-	for (let i = 0; i < blocks; i++) {
-		for (let j = 0; j < blocks; j++) {
-			if (parkSet.has(`${i},${j}`) || state.parts.length + 2 > MAX_PARTS) continue;
-			const x = originX + blockAt(i);
-			const z = originZ + blockAt(j);
+	for (let i = 0; i < blocksX; i++) {
+		for (let j = 0; j < blocksZ; j++) {
+			if (parkSet.has(`${i},${j}`) || state.parts.length + 2 > cap) continue;
+			const x = originX + blockAtX(i);
+			const z = originZ + blockAtZ(j);
 			const padTag = `${namespace}_block_${i}_${j}`;
 			state.parts.push({
 				tag: `${padTag}_lamp`,
@@ -2192,13 +2223,14 @@ function buildCity(state: SceneState, params: Scene3DParams): string {
 			trees++;
 		}
 	}
-	if (skippedLots > 0) notes.push(`${skippedLots} lot(s) left unbuilt: the ${MAX_PARTS}-part budget was reached`);
+	if (skippedLots > 0) notes.push(`${skippedLots} lot(s) left unbuilt: the ${cap}-part budget was reached`);
+	state.limit = Math.max(state.limit, cap);
 
 	return [
-		`city: ${blocks}x${blocks} blocks · block ${blockSize} · street ${streetWidth} · seed ${seed}`,
-		`  ${2 * (blocks + 1)} streets, ${blocks * blocks} blocks (${Math.min(parks, blocks * blocks)} park), ` +
+		`city: ${blocksX}x${blocksZ} blocks · block ${blockSize} · street ${streetWidth} · seed ${seed}`,
+		`  ${blocksX + blocksZ + 2} streets, ${total} blocks (${Math.min(parks, total)} park), ` +
 			`${buildings} buildings, ${lamps} lamps, ${trees} trees, ${emptyLots} empty lot(s)`,
-		`  tallest ${tallest.toFixed(1)}, ${windowCells} window cells (instanced at emit), parts ${state.parts.length}/${MAX_PARTS}`,
+		`  tallest ${tallest.toFixed(1)}, ${windowCells} window cells (instanced at emit), parts ${state.parts.length}/${cap}`,
 		...(parkCentres.length > 0 ? [`  parks at ${parkCentres.join(", ")} — no-build; props only`] : []),
 		...notes.map(note => `  note: ${note}`),
 	].join("\n");
@@ -2354,7 +2386,9 @@ function validateScene(parts: readonly Scene3DPart[]): SceneProblem[] {
 
 		// features narrower than a pixel column shimmer instead of reading as edges
 		const span = Math.max(...parts.map(part => Math.max(part.w, part.h, part.d)));
-		const floor = Math.max(0.02, span * 0.0012);
+		// a pixel-relative floor scales with the whole scene, which turns a 1 m cornice on
+		// a 1.7 km district into a "sliver"; below half a unit is thin at any distance
+		const floor = Math.min(Math.max(0.02, span * 0.0012), 0.5);
 		// paving is a surface, not a feature: its thickness is never what a viewer reads
 		const slivers = parts.filter(
 			part =>
@@ -3175,6 +3209,7 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 				}
 				case "reset":
 					state.parts = [];
+					state.limit = MAX_PARTS;
 					text = "scene3d: scratchpad cleared";
 					break;
 				case "emit": {
@@ -3254,7 +3289,7 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 					};
 				}
 			}
-			if (state.parts.length > MAX_PARTS) throw new Error(`scene exceeds ${MAX_PARTS} parts`);
+			if (state.parts.length > state.limit) throw new Error(`scene exceeds ${state.limit} parts`);
 			if (params.op === "building" || params.op === "figure" || params.op === "massing" || params.op === "city") {
 				text = `${text}\nnext: keep adding pieces, then call scene3d op="emit" — the scene is not written until emit returns a path`;
 			}

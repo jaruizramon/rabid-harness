@@ -28,10 +28,12 @@ interior partitions, doors, windows and a stair, from `w`, `d`, `height`, `store
 for a parapet so the interior is visible. Use it for any house or small structure instead of
 placing walls by hand.
 
-**City.** `city` builds a whole street grid in one call: `blocks` (default 4), `blockSize`
-(default 70), `streetWidth` (default 18), `parks` (default 1), `density` (share of lots that carry a
-building, default 0.9) and `seed` (same seed, same city). The tool owns the layout, so do not
-compute lot coordinates yourself:
+**City.** `city` builds a whole street grid in one call: `blocks` for a square grid (default 4), or
+`blocksX` + `blocksZ` for a rectangle — both up to 24, so a 17x9 district is still one call.
+`blockSize` (default 70), `streetWidth` (default 18), `parks` (default 1), `density` (share of lots
+that carry a building, default 0.9) and `seed` (same seed, same city). The scene cap grows with the
+grid, so never lay out a large city by hand. The tool owns the layout, so do not compute lot
+coordinates yourself:
 
 - streets and sidewalk pads are laid once, at heights that cannot z-fight;
 - each block is split into one, two or four whole lots with alleys between them, and one lot is
