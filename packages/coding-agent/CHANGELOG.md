@@ -4,6 +4,7 @@
 
 ### Added
 
+- `scene3d` `part` shape `dome`: a solid of revolution from a named profile (`onion`, `bell`, `hemisphere`, `ogee`, `pointed`), closed at the base and scaled to `w` × `h`. A bulbous dome is now real geometry instead of a frustum taper the model had to apologise for.
 - `scene3d` `carve` punches a real rectangular opening through a box (`side`, `width`, `height`, `bottom`, optional `depth` for a blind niche): the host is replaced by the wall around the hole, and pieces above grade attach to the wall they touch. `slice` turns a box into a `wedge` ramp (`side`, `drop` or `angle`), and `curve` lays an arc of segments (`segments`, `radius`, `sweep`, `start`) for curved kerbs, roads and terraces.
 - `scene3d` `city`: a whole street grid in one call (`blocks` or `blocksX`/`blocksZ` up to 24, `blockSize`, `streetWidth`, `parks`, `density`, `seed`); a large rectangular district raises the scene cap instead of failing the batch cap, so a 17x9 city is one call rather than hundreds of hand-placed parts. Lots are subdivided with alleys so one lot is one building; buildings get a storefront base, the style's setback tiers and a window grid on all four facades; cladding shifts from brick at the edge to glass in the core; the nearest non-park block becomes a landmark tower; parks are lawns with cross paths, trees and benches. Lots are planned against the part budget, so a large grid takes fewer lots per block instead of leaving pads bare.
 - `scene3d` emits window grids as one `InstancedMesh` per tone, so thousands of panes cost two draw calls; the page's canvas follows the window, and a click enters a WASD walk camera (shift runs, Esc returns to orbit) beside the existing orbit controls.
@@ -16,6 +17,7 @@
 
 ### Fixed
 
+- `scene3d`'s completion contract states that an `emit` reply of `wrote N parts to <path>` is the proof and forbids `ls`/`stat` afterwards: the local model looped on re-verifying a successful write until the loop guard fired.
 - `scene3d` rejects an undeclared argument by name (`d_z` → "did you mean `z`?") and rejects a declared field the op does not read (`city` given `width`/`depth` now names `blocksX`/`blocksZ`). ArkType passed unknown keys through, so a batch with 153 `d_z` fields was accepted and every building landed at z=0 while the model believed the tool had rejected it.
 - `scene3d` `view` is a compact state report — counts by kind, bounds, and the last emitted file — instead of one line per part; `view` with `tag` lists the matching parts. A 1,400-part scene no longer becomes the largest block in the next compaction summary.
 - The SLM handoff drops `<system-interrupt>`/`<system-reminder>` blocks from the verbatim user-requirement section: a loop-guard correction used to be replayed as a standing order that outlived the behaviour it corrected.

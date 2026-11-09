@@ -58,7 +58,7 @@ const Op = type(
 	'"city" | "massing" | "windows" | "cornice" | "door" | "mast" | "carve" | "slice" | "curve" | "building" | "figure" | "part" | "view" | "validate" | "reset" | "emit"',
 );
 const Build = type('"slim" | "regular" | "heavy"');
-const Shape = type('"box" | "sphere" | "capsule" | "cone" | "frustum" | "wedge"');
+const Shape = type('"box" | "sphere" | "capsule" | "cone" | "frustum" | "wedge" | "dome"');
 const Material = type('"stone" | "glass" | "metal" | "window" | "accent"');
 
 /** One entry of a batched `op: "part"` call. Same fields as a single part. */
@@ -81,6 +81,7 @@ const PartSpec = type({
 	"sides?": type("number"),
 	"high?": type('"front" | "back" | "left" | "right"'),
 	"lift?": type("number"),
+	"profile?": type('"onion" | "bell" | "hemisphere" | "ogee" | "pointed"'),
 	"rotX?": type("number"),
 	"rotY?": type("number"),
 	"rotZ?": type("number"),
@@ -149,6 +150,9 @@ const scene3dSchema = type({
 		"wedge: side where the ramp is tallest (default front)",
 	),
 	"lift?": type("number").describe("wedge: height of the low edge above the part's base (default 0)"),
+	"profile?": type('"onion" | "bell" | "hemisphere" | "ogee" | "pointed"').describe(
+		"dome: revolution profile — onion (bulge then point), bell, hemisphere, ogee or pointed",
+	),
 	"drop?": type("number").describe("slice/curve: height lost across the ramp or the arc (default 25% of the height)"),
 	"angle?": type("number").describe("slice: descent in degrees instead of `drop`"),
 	"segments?": type("number").describe("curve: segments along the arc, 2-64"),
@@ -292,6 +296,7 @@ const OP_FIELDS: Record<string, ReadonlySet<string>> = {
 		"sides",
 		"high",
 		"lift",
+		"profile",
 		"rotX",
 		"rotY",
 		"rotZ",
@@ -351,13 +356,15 @@ function rejectUnknownFields(value: Record<string, unknown>, known: ReadonlySet<
 
 export interface Scene3DPart {
 	readonly tag: string;
-	readonly shape: "box" | "cylinder" | "sphere" | "capsule" | "cone" | "frustum" | "chamfered" | "wedge";
+	readonly shape: "box" | "cylinder" | "sphere" | "capsule" | "cone" | "frustum" | "chamfered" | "wedge" | "dome";
 	readonly topWidth?: number;
 	readonly sides?: number;
 	/** wedge: the side where the ramp is tallest */
 	readonly high?: "front" | "back" | "left" | "right";
 	/** wedge: height of the low edge above the part's base */
 	readonly lift?: number;
+	/** dome: revolution profile */
+	readonly profile?: "onion" | "bell" | "hemisphere" | "ogee" | "pointed";
 	/** absolute corner cut depth for shape=chamfered */
 	readonly chamfer?: number;
 	readonly host?: string;
@@ -456,6 +463,71 @@ function normalizeColor(value: string, name = "color"): string {
 			: body;
 	return `#${full.toLowerCase()}`;
 }
+
+/**
+ * Revolution profiles for domes, normalised to (radius 0-1, height 0-1). A lathe
+ * is the only honest way to build a bulbous onion dome; a frustum can only taper.
+ */
+const DOME_PROFILES: Record<string, readonly (readonly [number, number])[]> = {
+	hemisphere: [
+		[1, 0],
+		[0.98, 0.12],
+		[0.92, 0.3],
+		[0.8, 0.5],
+		[0.62, 0.68],
+		[0.42, 0.82],
+		[0.22, 0.93],
+		[0.08, 0.98],
+		[0, 1],
+	],
+	onion: [
+		[0.6, 0],
+		[0.85, 0.06],
+		[1.02, 0.16],
+		[1.12, 0.3],
+		[1.08, 0.44],
+		[0.92, 0.58],
+		[0.66, 0.72],
+		[0.4, 0.84],
+		[0.18, 0.93],
+		[0.05, 0.98],
+		[0, 1],
+	],
+	bell: [
+		[0.86, 0],
+		[0.98, 0.1],
+		[1, 0.22],
+		[0.97, 0.36],
+		[0.88, 0.52],
+		[0.72, 0.68],
+		[0.5, 0.82],
+		[0.28, 0.92],
+		[0.1, 0.98],
+		[0, 1],
+	],
+	ogee: [
+		[0.8, 0],
+		[0.95, 0.1],
+		[1, 0.22],
+		[0.94, 0.36],
+		[1.01, 0.5],
+		[0.95, 0.62],
+		[0.7, 0.76],
+		[0.4, 0.88],
+		[0.14, 0.96],
+		[0, 1],
+	],
+	pointed: [
+		[1, 0],
+		[0.92, 0.15],
+		[0.78, 0.35],
+		[0.6, 0.55],
+		[0.42, 0.72],
+		[0.26, 0.86],
+		[0.12, 0.95],
+		[0, 1],
+	],
+};
 
 /** Diffuse colour of a material family; facade frames are tinted with the wall they carry. */
 function materialHex(material: string, color: string | undefined): string {
@@ -592,7 +664,9 @@ function partDimensions(
 	}
 	const d =
 		params.d ??
-		(shape === "sphere" || shape === "capsule" || shape === "cone" || shape === "frustum" ? w : undefined);
+		(shape === "sphere" || shape === "capsule" || shape === "cone" || shape === "frustum" || shape === "dome"
+			? w
+			: undefined);
 	if (d === undefined || !Number.isFinite(d) || d <= 0) {
 		throw new Error(`d must be a positive number for shape=${shape}`);
 	}
@@ -1832,6 +1906,7 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 		...(topWidth !== undefined ? { topWidth } : {}),
 		...(rot ? { rot } : {}),
 		...(params.color !== undefined ? { color: normalizeColor(params.color) } : {}),
+		...(shape === "dome" ? { profile: params.profile ?? "onion" } : {}),
 	};
 	if (host && !touches(host, record)) {
 		const b = boxOf(record);
@@ -2946,6 +3021,17 @@ function html(state: SceneState): string {
 					high === "right" ? 0 : high === "left" ? Math.PI : high === "front" ? -Math.PI / 2 : Math.PI / 2;
 				geometry.push(
 					`(function(){const s=new THREE.Shape();const p=${JSON.stringify(pts)};s.moveTo(p[0][0],p[0][1]);for(let i=1;i<p.length;i++)s.lineTo(p[i][0],p[i][1]);s.closePath();const g=new THREE.ExtrudeGeometry(s,{depth:${across.toFixed(3)},bevelEnabled:false});g.translate(0,0,${(-across / 2).toFixed(3)});g.rotateY(${turn.toFixed(4)});add(g,${material},${cx},${part.y.toFixed(3)},${cz},null,null);})();`,
+				);
+				break;
+			}
+			case "dome": {
+				// a solid of revolution: the profile closes at the base, so the dome has a floor
+				const profile = DOME_PROFILES[part.profile ?? "onion"] ?? DOME_PROFILES.onion!;
+				const widest = Math.max(...profile.map(point => point[0]));
+				const sides = Math.min(64, Math.max(8, Math.trunc(part.sides ?? 32)));
+				const points = [[0, 0], ...profile.map(([radius, height]) => [(radius / widest) * (w / 2), height * h])];
+				geometry.push(
+					`(function(){const p=${JSON.stringify(points)}.map(q=>new THREE.Vector2(q[0],q[1]));const g=new THREE.LatheGeometry(p,${sides});add(g,${material},${cx},${part.y.toFixed(3)},${cz},null,null);})();`,
 				);
 				break;
 			}

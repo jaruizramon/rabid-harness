@@ -47,6 +47,12 @@ coordinates yourself:
   `validate` reports `overlap` for a mass standing on one. Extend it with `part` props on the
   sidewalk, or re-run `city` with another `seed`/`density` for a different skyline.
 
+**Domes.** `part` with `shape: "dome"` is a lathe, not a taper: `w` is the widest diameter, `h` the
+height, and `profile` picks the curve — `onion` bulges past the drum and closes to a point, `bell`
+turns out then in, `hemisphere` is a plain half sphere, `ogee` has the double curve, `pointed` is a
+lancet. The dome is closed at its base, so it sits on a drum with no gap. Use it for domes, cupolas,
+finials and minaret caps; do not approximate a dome with `frustum`.
+
 **Openings, ramps and curves.** Three ops change a solid instead of decorating it:
 
 - `carve` punches a rectangular opening through a part: `on`, `side` (`front`/`back`/`left`/`right`),
@@ -115,8 +121,9 @@ Anything whose bottom is within 0.5 units of y = 0 is grounded and needs no host
 must be attached with `on`, or `emit` refuses the scene.
 
 **Completion contract.** A scene does not exist until `emit` returns
-`wrote N parts to <path>`. Never tell the user a file was written unless a tool returned that
-line, and never report a path you produced yourself.
+`wrote N parts to <path>`. That line is the proof: report it and stop. Never tell the user a file
+was written unless a tool returned that line, never report a path you produced yourself, and never
+`ls`/`stat` the path afterwards — a second check cannot change a successful write.
 
 `emit` refuses a scene with **floating parts**. `view` prints a compact state summary (parts by kind,
 bounds, last emit) and `view` with `tag` lists the parts under that prefix; `reset` clears the

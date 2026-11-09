@@ -675,6 +675,38 @@ describe("scene3d", () => {
 		expect(check.text).toContain("no structural problems");
 	});
 
+	it("builds a dome from a revolution profile, not a taper", async () => {
+		const tool = makeTool();
+		const res = await run(tool, {
+			op: "part",
+			tag: "dome",
+			shape: "dome",
+			profile: "onion",
+			x: 0,
+			y: 0,
+			z: 0,
+			w: 20,
+			h: 14,
+		});
+		expect(res.isError).toBe(false);
+		const dome = res.details?.parts.find(part => part.tag === "dome");
+		expect(dome?.shape).toBe("dome");
+		expect(dome?.profile).toBe("onion");
+
+		const path = `/tmp/dome-${process.pid}.html`;
+		const emitted = await run(tool, { op: "emit", path });
+		expect(emitted.isError).toBe(false);
+		const html = await Bun.file(path).text();
+		expect(html).toContain("THREE.LatheGeometry");
+		// closed at the base: the first profile point is the axis at the part's floor
+		expect(html).toContain("[[0,0]");
+		// the widest ring is half the requested width
+		const points = JSON.parse(/const p=(\[\[.*?\]\])\.map/s.exec(html)![1]!) as number[][];
+		expect(Math.max(...points.map(point => point[0]!))).toBeCloseTo(10, 3);
+		expect(points.at(-1)![1]).toBeCloseTo(14, 3);
+		await Bun.write(path, "");
+	});
+
 	it("rejects a field the schema never declared", async () => {
 		const tool = makeTool();
 		const top = await run(tool, { op: "part", tag: "a", w: 2, h: 2, d: 2, d_z: 5 });
