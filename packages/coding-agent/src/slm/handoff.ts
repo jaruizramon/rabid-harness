@@ -1187,6 +1187,18 @@ export class SlmHandoffCoordinator {
 				}
 				throw error;
 			}
+			// A run that hit its output cap lost the tail of its own notes, and the tail is
+			// the newest work in the chunk. Re-run the two halves rather than keep half a
+			// turn; only a single oversized message has to lose its end.
+			if (result.truncated && chunk.length > 1) {
+				const mid = Math.ceil(chunk.length / 2);
+				logger.warn("SLM notes run hit its output cap; splitting the chunk", {
+					messages: chunk.length,
+					outputTokens: result.outputTokens,
+				});
+				queue.unshift(chunk.slice(0, mid), chunk.slice(mid));
+				continue;
+			}
 			const leaf = messageKey(chunk[chunk.length - 1]!);
 			// Hitting the cap leaves a half-written line; drop it rather than smuggling a
 			// truncated path or outcome into the notes the contract reads.

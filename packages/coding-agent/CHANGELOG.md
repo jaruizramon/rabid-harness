@@ -17,6 +17,7 @@
 
 ### Fixed
 
+- A truncated SLM notes run is re-run as two smaller runs instead of keeping half a turn. The notes are the only input the compaction contract reads, and a run that hit its 1,024-token cap silently lost the newest facts in its chunk — which is how a post-compaction successor ends up rebuilding work that was already done.
 - The loop watchdog is result-aware: a repeated tool call only counts as a loop when its results are also unchanged. Re-emitting the same `emit` call after adding parts (`wrote 20 parts` → `22` → `27`) is progress, and it used to draw slaps every 30 s.
 - A hard slap now requires an assistant turn since the soft one, so it can no longer arrive seconds later claiming the model ignored a corrective it never got to answer.
 - The watchdog does not deliver a slap while the turn is streaming: a steer aborts the call in flight, which cancelled an in-progress `write`. The same corrective is delivered at the turn boundary.

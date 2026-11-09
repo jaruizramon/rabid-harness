@@ -10,6 +10,7 @@ import {
 	isSlmHandoffConfigured,
 	parseSlmHandoffFile,
 	readSlmHandoff,
+	readSlmNotes,
 	renderStandingDirectives,
 	renderVerbatimUserRequirements,
 	resolveSlmServerConfig,
@@ -640,6 +641,76 @@ describe("contract reuse after a scheduled drain", () => {
 				expect(record?.document).toContain("## Goal");
 				expect(notesRuns).toBe(1);
 				expect(contractRuns).toBe(1);
+			} finally {
+				await coordinator.dispose();
+			}
+		} finally {
+			worker.stop(true);
+			await fs.rm(agentDir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("SLM notes truncation", () => {
+	it("re-runs a truncated chunk in halves instead of dropping its tail", async () => {
+		let notesRuns = 0;
+		const worker = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			async fetch(request) {
+				const url = new URL(request.url);
+				if (url.pathname === "/health") return new Response("ok");
+				if (url.pathname !== "/v1/chat/completions") return new Response("not found", { status: 404 });
+				const body = (await request.json()) as { messages?: { content?: unknown }[] };
+				const system = typeof body.messages?.[0]?.content === "string" ? body.messages[0].content : "";
+				if (system.includes("You keep notes on one turn")) {
+					notesRuns++;
+					const truncated = notesRuns === 1;
+					return Response.json({
+						choices: [
+							{
+								message: { content: `- [USER] half ${notesRuns}` },
+								finish_reason: truncated ? "length" : "stop",
+							},
+						],
+						usage: { prompt_tokens: 100, completion_tokens: 20 },
+					});
+				}
+				return Response.json({
+					choices: [{ message: { content: "## Goal\ntest" }, finish_reason: "stop" }],
+					usage: { prompt_tokens: 100, completion_tokens: 20 },
+				});
+			},
+		});
+		const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "slm-notes-truncated-"));
+		try {
+			const settings = Settings.isolated({
+				"compaction.enabled": true,
+				"compaction.methodOrder": ["slm"],
+				"compaction.slmHandoff.workerUrl": `http://127.0.0.1:${worker.port}`,
+				"compaction.slmHandoff.maxHandoffTokens": 256,
+				"compaction.slmHandoff.maxNotesTokens": 256,
+				"compaction.slmHandoff.contractEveryTurns": 0,
+			});
+			const messages = [
+				{ role: "user", content: [{ type: "text", text: "rewrite the parser" }], timestamp: 1 },
+				{ role: "assistant", content: [{ type: "text", text: "the CRLF carry is the blocker" }], timestamp: 2 },
+			] as unknown as AgentMessage[];
+			const coordinator = new SlmHandoffCoordinator({
+				settings,
+				sessionId: () => "truncated-notes",
+				agentDir: () => agentDir,
+				agentKind: () => "main",
+				messages: () => messages,
+				modelContextWindow: () => 32_768,
+			});
+			try {
+				coordinator.schedule();
+				await coordinator.prepareForCompaction({ awaitMs: 5_000 });
+				expect(notesRuns).toBe(3);
+				const notes = await readSlmNotes(agentDir, "truncated-notes");
+				expect(notes?.text).toContain("half 2");
+				expect(notes?.text).toContain("half 3");
 			} finally {
 				await coordinator.dispose();
 			}
