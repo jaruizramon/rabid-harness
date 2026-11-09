@@ -7,6 +7,7 @@ Solve: give `formula` as an equation (`lhs = rhs`); omit `= rhs` to mean `= 0`. 
 Examples:
 
 - rearrange: `formula: "P = F / A"`, `solveFor: "A"`, `values: {F: 1000, P: 200}` → `A = 5`
+- one value: `formula: "40.18 + 35"` with no sliders → a single row; use this instead of doing arithmetic in your head
 - solve per row: `formula: "sigma = M*c/I"`, `solveFor: "I"`, `values: {M: 10, c: 0.2}`, `sliders: [{name: "sigma", values: [100, 200]}]`
 - system: `equations: ["x + y = 10", "x - y = 2"]`, `solveFor: ["x", "y"]` → `x = 6`, `y = 4`
 - nonlinear: `formula: "x^2 = 4"`, `solveFor: "x"` → `-2, 2`; add `guess: {x: -1}` to keep the root nearest the guess.

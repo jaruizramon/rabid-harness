@@ -32,6 +32,7 @@ Expression grammar: `+ - * / % ^`, parentheses, the functions `abs ceil exp floo
 - Axes expand in declaration order; rows are emitted as a mixed-radix product, so output order is stable and reproducible.
 - Missing `step` defaults to 1. Ranges are inclusive and computed with a 1e-9 tolerance so `0 to 1 step 0.1` yields exactly 11 positions.
 - A name that is neither a slider, a fixed value, nor a constant is an error, never silently `NaN`.
+- A fixed expression with no free variables (`formula: "40.18 + 35"`, no sliders) evaluates to a single row; use this instead of doing arithmetic in your head.
 
 ### Solve
 
