@@ -32,7 +32,18 @@ describe("ToolFailureTracker", () => {
 		expect(first).toBeUndefined();
 		const second = tracker.recordOutcome("write", { path: '"/a/c"' }, true, errorContent("File not found: a/b"));
 		expect(second?.additionalContext).toContain("Repeated tool failure (2×)");
-		expect(second?.additionalContext).toContain("argument-shape problem");
+		// A missing file is a state error, not JSON-string wrapping.
+		expect(second?.additionalContext).toContain("rejected a specific value or state");
+		expect(second?.additionalContext).not.toContain("argument-shape problem");
+	});
+
+	it("names the rejected field instead of blaming serialization", () => {
+		const tracker = new ToolFailureTracker();
+		const error = "scene3d: h must be a positive number for shape=sphere";
+		tracker.recordOutcome("write", { path: "xd://scene3d" }, true, errorContent(error));
+		const second = tracker.recordOutcome("write", { path: "xd://scene3d" }, true, errorContent(error));
+		expect(second?.additionalContext).toContain("Fix the field or state named in the error");
+		expect(second?.additionalContext).not.toContain("JSON-string-literal wrapping");
 	});
 
 	it("steers a repeated edit header failure to the current content tag", () => {

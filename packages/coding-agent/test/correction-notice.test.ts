@@ -10,6 +10,8 @@ describe("isUserCorrection", () => {
 			"it’s not a cube",
 			"it's nott a star shape",
 			"that's not right",
+			"that rendering is still incoherent, look at the image and spot the abnormalities",
+			"the render is still broken",
 			"stop going around circles",
 			"stop going in circles",
 			"stop reading the codebase",

@@ -26,10 +26,28 @@ function failureGuidance(toolName: string, text: string): string {
 		}
 		return "Re-read the target file with `read`, use its current `[PATH#TAG]`, and replace ranges with `PUT N.=M:` plus their complete final content (or use `write`). Do not retry the same edit.";
 	}
+	const lower = text.toLowerCase();
+	if (/json|parse|unexpected token|expects a json|string-literal|not valid json/.test(lower)) {
+		return (
+			"This is an argument-shape problem, not a change in the environment. " +
+			'Check scalar arguments for JSON-string-literal wrapping (path: "\\"/abs/file\\"", op: "\\"init\\""); ' +
+			"pass raw values, and do not retry the same call shape."
+		);
+	}
+	if (
+		/must be|required|out of range|not found|no part named|already (exists|built|used)|exceeds|contradicts|invalid|cannot/.test(
+			lower,
+		)
+	) {
+		return (
+			"The tool rejected a specific value or state. Fix the field or state named in the error " +
+			"(the message states the accepted range or the existing names); do not retry the same call " +
+			"and do not assume a serialization bug."
+		);
+	}
 	return (
-		"This is an argument-shape problem, not a change in the environment. " +
-		'Check scalar arguments for JSON-string-literal wrapping (path: "\\"/abs/file\\"", op: "\\"init\\""); ' +
-		"pass raw values, and do not retry the same call shape."
+		"The same call keeps failing. Change the approach: read the tool's own error for the rejected " +
+		"field or state, fix that value, and do not retry the same call shape."
 	);
 }
 

@@ -14,6 +14,8 @@ const CORRECTION_PATTERNS: readonly RegExp[] = [
 	/^again\b/i,
 	/^it['’]?s\s+not/i,
 	/^that['’]?s\s+not/i,
+	/^that\b.*\bstill\b/i,
+	/\b(?:still|again)\s+(?:incoherent|wrong|broken|off|bad|messy|incorrect)\b/i,
 	/^i\s+said\b/i,
 	/^stop$/i,
 	/^stop\s+(?:going|doing|making|reading|searching|guessing|it|that|this)\b/i,
