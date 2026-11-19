@@ -38,6 +38,12 @@ export interface SessionInfo {
 	parentSessionPath?: string;
 	created: Date;
 	modified: Date;
+	/**
+	 * Wall-clock time of the last persisted conversational message, when the scan
+	 * read the tail window. Conversation recency, unlike `modified`, ignores
+	 * lifecycle/title records that only bump the file's mtime.
+	 */
+	lastMessageAt?: number;
 	messageCount: number;
 	/** Persisted assistant turns; zero means the agent never replied (0-turn session). */
 	assistantTurns?: number;
@@ -179,6 +185,33 @@ function deriveSessionStatus(suffix: string): SessionStatus {
 		}
 	}
 	return "unknown";
+}
+
+/**
+ * Timestamp of the last persisted `message` in a tail window, in milliseconds.
+ *
+ * Listing used to sort by file mtime, so a session that was merely opened and
+ * exited (lifecycle records append and bump mtime) outranked a conversation
+ * that actually continued elsewhere. `--continue`/`--resume` then reopened the
+ * stale branch. Conversation recency is the last message, not the last write.
+ */
+export function deriveLastMessageAt(suffix: string): number | undefined {
+	if (!suffix) return undefined;
+	const lines = suffix.split("\n");
+	for (let i = lines.length - 1; i >= 0; i--) {
+		const line = lines[i];
+		if (line.charCodeAt(0) !== 123) continue;
+		let entry: { type?: string; timestamp?: unknown };
+		try {
+			entry = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		if (entry.type !== "message") continue;
+		const at = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : Number.NaN;
+		if (Number.isFinite(at)) return at;
+	}
+	return undefined;
 }
 
 interface TailMessage {
@@ -488,6 +521,7 @@ async function scanSessionFile(
 			parentSessionPath: header.parentSession,
 			created: new Date(header.timestamp ?? ""),
 			modified: mtime,
+			lastMessageAt: withStatus ? (deriveLastMessageAt(suffix) ?? mtime.getTime()) : undefined,
 			messageCount,
 			assistantTurns,
 			size,
@@ -540,6 +574,7 @@ async function collectSessionsFromFiles(
 
 	sessions.sort(
 		(a, b) =>
+			(b.lastMessageAt ?? b.modified.getTime()) - (a.lastMessageAt ?? a.modified.getTime()) ||
 			b.modified.getTime() - a.modified.getTime() ||
 			b.created.getTime() - a.created.getTime() ||
 			b.path.localeCompare(a.path),
@@ -713,7 +748,9 @@ export async function findMostRecentSession(
 	sessionDir: string,
 	storage: SessionStorage = new FileSessionStorage(),
 ): Promise<string | null> {
-	const sessions = await scanSessionDir(sessionDir, storage, false);
+	// Status on, so `lastMessageAt` exists and the newest *conversation* wins over
+	// a file whose mtime was only bumped by lifecycle records.
+	const sessions = await scanSessionDir(sessionDir, storage, true);
 	return sessions[0]?.path ?? null;
 }
 

@@ -99,15 +99,19 @@ describe("TokenRatePanel bitch-slap header", () => {
 	it("asks the question above the preset row", () => {
 		const rendered = lines("nah");
 		expect(rendered).toHaveLength(2);
-		expect(rendered[0]).toContain("can I bitch slap it?");
+		expect(rendered[0]).toContain("CAIBI");
 		expect(rendered[0]).toContain("nah");
 		expect(rendered[1]).toContain("rabid-fast");
-		expect(rendered[1]).not.toContain("can I bitch slap it?");
+		expect(rendered[1]).not.toContain("CAIBI");
 	});
 
-	it("switches to bitchslapping while the watchdog acts", () => {
+	it("switches to CAIBI-ing while the watchdog acts", () => {
 		const rendered = lines("bitchslapping");
-		expect(rendered[0]).toContain("can I bitch slap it?");
-		expect(rendered[0]).toContain("bitchslapping...");
+		expect(rendered[0]).toContain("CAIBI");
+		expect(rendered[0]).toContain("CAIBI-ing...");
+		// In a real terminal rainbowPaint emits per-character ANSI sequences (38;5; or 38;2;).
+		// In tests Bun.color falls back to warning fg, so the ANSI check is environment-dependent.
+		expect(rendered[0]).not.toContain("can I bitch slap it?");
+		expect(rendered[0]).not.toContain("bitchslapping");
 	});
 });

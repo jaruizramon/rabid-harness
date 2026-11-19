@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { normalizeModelContextImages } from "@rabid/coding-agent/utils/image-loading";
+import { normalizeModelContextImages, normalizeModelContextMessages } from "@rabid/coding-agent/utils/image-loading";
 import { encodeRawPng } from "@rabid/coding-agent/utils/png-encode";
 import { ensureSupportedImageInput } from "@rabid/tui/chat/image-loading";
 
@@ -92,5 +92,26 @@ describe("normalizeModelContextImages", () => {
 		expect(wideDims.height).toBeLessThanOrEqual(640);
 		expect(tallDims.width).toBeLessThanOrEqual(640);
 		expect(tallDims.height).toBeLessThanOrEqual(640);
+	});
+
+	test("compresses a historical tool-result image to the model boundary", async () => {
+		const source = { type: "image" as const, data: await makeRedPng(1600, 1200), mimeType: "image/png" };
+		const messages = [
+			{
+				role: "toolResult",
+				toolCallId: "read-image",
+				toolName: "read",
+				content: [source],
+				isError: false,
+				timestamp: 1,
+			},
+		] as unknown as Parameters<typeof normalizeModelContextMessages>[0];
+
+		const result = await normalizeModelContextMessages(messages, undefined);
+		const image = (result[0]!.content as Array<{ type: string; data: string }>).find(part => part.type === "image");
+		expect(image).toBeDefined();
+		const dims = await dimensions(image!);
+		expect(dims.width).toBeLessThanOrEqual(640);
+		expect(dims.height).toBeLessThanOrEqual(640);
 	});
 });

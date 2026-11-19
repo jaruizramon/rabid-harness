@@ -152,6 +152,185 @@ describe("scene3d", () => {
 		await Bun.write(path, "");
 	});
 
+	it("keeps a short capsule at its declared height", async () => {
+		const tool = makeTool();
+		// w wider than h is the distal-phalanx case: the full-width cap pair used to
+		// make the mesh taller than the bone it stood for
+		const part = await run(tool, {
+			op: "part",
+			tag: "tip",
+			shape: "capsule",
+			x: 0,
+			y: 0,
+			z: 0,
+			w: 1,
+			h: 0.4,
+			d: 1,
+		});
+		expect(part.isError).toBe(false);
+
+		const path = `/tmp/scene3d-capsule-${process.pid}.html`;
+		const res = await run(tool, { op: "emit", path });
+		expect(res.isError).toBe(false);
+		const html = await Bun.file(path).text();
+		const line = html.split("\n").find(candidate => candidate.includes("THREE.CapsuleGeometry"));
+		if (line === undefined) throw new Error("capsule geometry is missing from the emitted scene");
+		const shape = /CapsuleGeometry\(([\d.]+),([\d.]+),/.exec(line);
+		const scale = /\[([\d.]+),([\d.]+),([\d.]+)\],/.exec(line);
+		if (!shape || !scale) throw new Error(`unexpected capsule emission: ${line}`);
+		const radius = Number(shape[1]);
+		const body = Number(shape[2]);
+		const sx = Number(scale[1]);
+		const sy = Number(scale[2]);
+		const sz = Number(scale[3]);
+		// body + two hemispherical caps is the capsule's height before scaling
+		expect((2 * radius + body) * sy).toBeCloseTo(0.4, 6);
+		// the cross-section still fills the declared w x d
+		expect(2 * radius * sx).toBeCloseTo(1, 6);
+		expect(2 * radius * sz).toBeCloseTo(1, 6);
+		await Bun.write(path, "");
+	});
+
+	it("keeps a cutaway building open by default", async () => {
+		const tool = makeTool();
+		const res = await run(tool, {
+			op: "building",
+			w: 6,
+			d: 6,
+			storeys: 1,
+			storeyHeight: 3.2,
+			cutaway: true,
+		});
+		const parts = res.details?.parts ?? [];
+		expect(parts.some(part => part.tag.startsWith("b_part_x"))).toBe(false);
+		expect(parts.some(part => part.tag.startsWith("b_part_z"))).toBe(false);
+		expect(parts.some(part => part.tag.startsWith("b_door_"))).toBe(false);
+	});
+
+	it("grooms the floor and reports a blocked path, then clears it with a carve", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "floor", label: "floor", w: 20, h: 0.2, d: 10, y: 0 });
+		await run(tool, { op: "part", tag: "spawn_a", label: "spawn", w: 1, h: 0.1, d: 1, x: -6, y: 0.2 });
+		await run(tool, { op: "part", tag: "spawn_b", label: "spawn", w: 1, h: 0.1, d: 1, x: 6, y: 0.2 });
+		await run(tool, { op: "part", tag: "divider", label: "wall", w: 1, h: 3, d: 10, x: 0, y: 0.2 });
+
+		const blocked = await run(tool, { op: "groom", from: "spawn_a", to: "spawn_b" });
+		expect(blocked.text).toContain("BLOCKED");
+
+		const emit = await run(tool, { op: "emit", path: "/tmp/scene3d-groom-blocked.html" });
+		expect(emit.isError).toBe(true);
+		expect(emit.text).toContain("groom found a blocked path");
+
+		await run(tool, { op: "carve", on: "divider", side: "right", width: 1.5, height: 2.1, bottom: 0 });
+		const open = await run(tool, { op: "groom", from: "spawn_a", to: "spawn_b" });
+		expect(open.text).toContain("navigable");
+	});
+
+	it("flags a floor that extends past the walls", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "floor", label: "floor", w: 30, h: 0.2, d: 30, y: 0 });
+		for (const [tag, x, z, w, d] of [
+			["wall_n", 0, -5, 10, 1],
+			["wall_s", 0, 5, 10, 1],
+			["wall_w", -5, 0, 1, 10],
+			["wall_e", 5, 0, 1, 10],
+		] as const) {
+			await run(tool, { op: "part", tag, label: "wall", w, h: 2, d, x, z, y: 0.2 });
+		}
+		const res = await run(tool, { op: "validate" });
+		expect(res.text).toContain("floor-apron");
+	});
+
+	it("rolls back a rejected part batch", async () => {
+		const tool = makeTool();
+		const res = await run(tool, {
+			op: "part",
+			parts: [
+				{ tag: "good", w: 1, h: 1, d: 1, y: 0 },
+				{ tag: "bad", w: -1, h: 1, d: 1, y: 0 },
+			],
+		});
+		expect(res.isError).toBe(true);
+		const view = await run(tool, { op: "view" });
+		expect(view.text).toContain("scratchpad is empty");
+	});
+
+	it("builds torus, icosahedron and sign shapes", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "ring", shape: "torus", w: 2, h: 0.3, d: 0.3, y: 0, material: "metal" });
+		await run(tool, { op: "part", tag: "rock", shape: "icosahedron", w: 1, y: 0, material: "stone" });
+		await run(tool, {
+			op: "part",
+			tag: "block",
+			shape: "chamfered",
+			w: 1,
+			h: 1,
+			d: 1,
+			chamfer: 0.1,
+			y: 0,
+			material: "stone",
+		});
+		await run(tool, {
+			op: "part",
+			tag: "banner",
+			shape: "sign",
+			w: 2.5,
+			h: 0.8,
+			d: 0.05,
+			y: 0,
+			text: "Asmon Gold",
+			textColor: "#ffd27a",
+			background: "#111111",
+		});
+		const res = await run(tool, { op: "emit", path: "/tmp/scene3d-shapes-test.html" });
+		expect(res.isError).toBe(false);
+		const source = await Bun.file("/tmp/scene3d-shapes-test.html").text();
+		expect(source).toContain("THREE.TorusGeometry");
+		expect(source).toContain("THREE.IcosahedronGeometry");
+		expect(source).toContain("THREE.CanvasTexture");
+		expect(source).toContain("Asmon Gold");
+	});
+
+	it("warns when emit overwrites a scene with a different part count", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "a", w: 1, h: 1, d: 1, y: 0 });
+		await run(tool, { op: "emit", path: "/tmp/scene3d-overwrite-test.html" });
+		await run(tool, { op: "part", tag: "b", w: 1, h: 1, d: 1, x: 2, y: 0 });
+		const second = await run(tool, { op: "emit", path: "/tmp/scene3d-overwrite-test.html" });
+		expect(second.text).toContain("previously held 1 parts");
+	});
+
+	it("rejects a dimension below the render floor", async () => {
+		const tool = makeTool();
+		const res = await run(tool, { op: "part", tag: "thin", w: 1, h: 0.01, d: 1, y: 0 });
+		expect(res.isError).toBe(true);
+		expect(res.text).toContain("at least 0.02");
+	});
+
+	it("uses a colour with stone as an accent", async () => {
+		const tool = makeTool();
+		const res = await run(tool, {
+			op: "part",
+			tag: "painted",
+			w: 2,
+			h: 1,
+			d: 1,
+			y: 0,
+			material: "stone",
+			color: "#c4a882",
+		});
+		const part = res.details?.parts.find(candidate => candidate.tag === "painted");
+		expect(part?.material).toBe("accent");
+		expect(part?.color).toBe("#c4a882");
+	});
+
+	it("defaults a cylinder's depth to its diameter", async () => {
+		const tool = makeTool();
+		const res = await run(tool, { op: "part", tag: "drum", shape: "cylinder", w: 2, h: 3, y: 0 });
+		expect(res.isError).toBe(false);
+		expect(res.details?.parts.find(part => part.tag === "drum")?.d).toBe(2);
+	});
+
 	it("rejects a frustum whose top face is not a taper", async () => {
 		const tool = makeTool();
 		const bad = await run(tool, { op: "part", tag: "weird", shape: "frustum", topWidth: 40, w: 2, h: 3, d: 2 });
@@ -216,6 +395,105 @@ describe("scene3d", () => {
 		expect(nose?.z).toBeCloseTo(0.65, 6);
 	});
 
+	it("rings copies around a round host instead of hand-computed coordinates", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "body", shape: "cylinder", w: 0.6, h: 1, y: 0.2 });
+		const res = await run(tool, {
+			op: "part",
+			tag: "fin",
+			shape: "box",
+			on: "body",
+			radial: 4,
+			at: 0.1,
+			align: "bottom",
+			w: 0.28,
+			h: 0.45,
+			d: 0.14,
+		});
+		expect(res.isError).toBe(false);
+		const fins = (res.details?.parts ?? []).filter(part => part.tag.startsWith("fin_"));
+		expect(fins.map(part => part.tag)).toEqual(["fin_1", "fin_2", "fin_3", "fin_4"]);
+		// flush on the shaft: host radius + half the fin's depth, sunk 0.01 into it
+		const ring = 0.3 + 0.07 - 0.01;
+		expect(fins[0]?.x).toBeCloseTo(0, 6);
+		expect(fins[0]?.z).toBeCloseTo(ring, 6);
+		expect(fins[1]?.x).toBeCloseTo(ring, 6);
+		expect(fins[1]?.z).toBeCloseTo(0, 6);
+		expect(fins[3]?.x).toBeCloseTo(-ring, 6);
+		// the copy turns to face outward, so its depth d is the radial thickness
+		expect(fins[1]?.rot?.[1]).toBeCloseTo(90, 6);
+		expect(fins[0]?.y).toBeCloseTo(0.3, 6);
+		expect(fins[0]?.host).toBe("body");
+	});
+
+	it("refuses a radial ring it cannot derive", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "wall", x: 0, y: 0, z: 0, w: 2, h: 2, d: 0.4 });
+		await run(tool, { op: "part", tag: "shaft", shape: "cylinder", w: 1, h: 2, y: 0 });
+
+		const noHost = await run(tool, {
+			op: "part",
+			tag: "bolt",
+			shape: "box",
+			radial: 6,
+			w: 0.1,
+			h: 0.1,
+			d: 0.1,
+			y: 1,
+		});
+		expect(noHost.isError).toBe(true);
+		expect(noHost.text).toContain('on: "<host>"');
+
+		const count = await run(tool, {
+			op: "part",
+			tag: "bolt",
+			shape: "box",
+			radial: 1,
+			on: "shaft",
+			w: 0.1,
+			h: 0.1,
+			d: 0.1,
+		});
+		expect(count.isError).toBe(true);
+		expect(count.text).toContain("2-64");
+
+		const boxHost = await run(tool, {
+			op: "part",
+			tag: "bolt",
+			shape: "box",
+			radial: 6,
+			on: "wall",
+			w: 0.1,
+			h: 0.1,
+			d: 0.1,
+		});
+		expect(boxHost.isError).toBe(true);
+		expect(boxHost.text).toContain("round host");
+
+		const explicit = await run(tool, {
+			op: "part",
+			tag: "bolt",
+			shape: "box",
+			radial: 3,
+			on: "shaft",
+			x: 0.4,
+			w: 0.1,
+			h: 0.1,
+			d: 0.1,
+		});
+		expect(explicit.isError).toBe(true);
+		expect(explicit.text).toContain("derives x and z");
+	});
+
+	it("names the parts a validate warning is about", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "left_wall", x: -0.5, y: 0, z: 0, w: 1, h: 1, d: 1 });
+		await run(tool, { op: "part", tag: "right_wall", x: -0.2, y: 0, z: 0, w: 0.4, h: 1, d: 1 });
+		const emitted = await run(tool, { op: "emit", path: "/tmp/scene3d-validate-names.html" });
+		expect(emitted.isError).toBe(false);
+		expect(emitted.text).toContain("[left_wall/right_wall @x=0.00");
+	});
+
 	it("builds a whole figure in one call, bilaterally and attached", async () => {
 		const tool = makeTool();
 		const res = await run(tool, { op: "figure", height: 8 });
@@ -241,7 +519,172 @@ describe("scene3d", () => {
 		const html = await Bun.file("/tmp/scene3d-figure-test.html").text();
 		expect(html).toContain("THREE.CapsuleGeometry");
 		expect(html).toContain("THREE.SphereGeometry");
+		expect(html).toContain("const labelData =");
+		expect(html).toContain('"finger"');
+		expect(html).toContain("scene3d-labels");
 		await Bun.write("/tmp/scene3d-figure-test.html", "");
+	});
+
+	it("gives the figure graduated fingers and a two-segment thumb", async () => {
+		const tool = makeTool();
+		const res = await run(tool, { op: "figure", height: 8 });
+		expect(res.isError).toBe(false);
+
+		const parts = res.details?.parts ?? [];
+		const part = (tag: string) => parts.find(candidate => candidate.tag === tag);
+		const finger = (fingerIndex: number, phalanx: number) => part(`figure_finger_l${fingerIndex}_${phalanx}`);
+		const length = (fingerIndex: number) =>
+			[0, 1, 2].reduce((sum, phalanx) => sum + (finger(fingerIndex, phalanx)?.h ?? 0), 0);
+
+		// index, middle, ring, little — the middle is longest, the little shortest
+		expect(length(1)).toBeGreaterThan(length(2));
+		expect(length(2)).toBeGreaterThan(length(0));
+		expect(length(0)).toBeGreaterThan(length(3));
+		// the proximal phalanx is the longest, the distal the shortest
+		for (let f = 0; f < 4; f++) {
+			expect(finger(f, 0)!.h).toBeGreaterThan(finger(f, 1)!.h);
+			expect(finger(f, 1)!.h).toBeGreaterThan(finger(f, 2)!.h);
+		}
+		// the tips form the same arc: middle lowest, then ring, index, little
+		const tip = (fingerIndex: number) => finger(fingerIndex, 2)!.y;
+		expect(tip(1)).toBeLessThan(tip(2));
+		expect(tip(2)).toBeLessThan(tip(0));
+		expect(tip(0)).toBeLessThan(tip(3));
+
+		const thumb = parts.filter(candidate => candidate.tag.startsWith("figure_thumb_l"));
+		expect(thumb).toHaveLength(2);
+		const thumbLength = thumb.reduce((sum, candidate) => sum + candidate.h, 0);
+		expect(thumbLength).toBeCloseTo(length(1) * 0.72, 1);
+		// the thumb tip descends past the knuckle but stays above the index tip
+		expect(thumb[1]!.y).toBeLessThan(part("figure_palm_l")!.y);
+		expect(thumb[1]!.y).toBeGreaterThan(tip(0));
+	});
+
+	it("recolours a clothed figure and adds no garment parts", async () => {
+		const plain = await run(makeTool(), { op: "figure", height: 8 });
+		const dressed = await run(makeTool(), {
+			op: "figure",
+			height: 8,
+			skin: "#c98d68",
+			top: "#b03a2e",
+			trousers: "#33465f",
+			shoes: "#20242b",
+		});
+		expect(dressed.isError).toBe(false);
+
+		const parts = dressed.details?.parts ?? [];
+		// clothing is a colour on the body, never a second solid
+		expect(parts).toHaveLength(plain.details?.parts.length ?? 0);
+		const color = (tag: string) => parts.find(candidate => candidate.tag === tag)?.color;
+		expect(color("figure_chest")).toBe("#b03a2e");
+		expect(color("figure_shoulders")).toBe("#b03a2e");
+		expect(color("figure_upperarm_l")).toBe("#b03a2e");
+		expect(color("figure_forearm_l")).toBe("#c98d68");
+		expect(color("figure_pelvis")).toBe("#33465f");
+		expect(color("figure_thigh_l")).toBe("#33465f");
+		expect(color("figure_knee_l")).toBe("#33465f");
+		expect(color("figure_shin_l")).toBe("#33465f");
+		expect(color("figure_foot_l")).toBe("#20242b");
+		expect(color("figure_head")).toBe("#c98d68");
+		expect(color("figure_palm_l")).toBe("#c98d68");
+
+		const longSleeves = await run(makeTool(), {
+			op: "figure",
+			height: 8,
+			top: "#b03a2e",
+			sleeves: "long",
+		});
+		expect(longSleeves.details?.parts.find(candidate => candidate.tag === "figure_forearm_l")?.color).toBe("#b03a2e");
+	});
+
+	it("labels generated parts and filters by label", async () => {
+		const tool = makeTool();
+		const figure = await run(tool, { op: "figure", height: 8 });
+		const parts = figure.details?.parts ?? [];
+		expect(parts.find(part => part.tag === "figure_palm_l")?.label).toBe("palm");
+		expect(parts.find(part => part.tag === "figure_finger_l0_0")?.label).toBe("finger");
+		expect(parts.find(part => part.tag === "figure_thumb_l_0")?.label).toBe("thumb");
+
+		const view = await run(tool, { op: "view", label: "finger" });
+		expect(view.text).toContain('label "finger"');
+		expect(view.text).toContain("figure_finger_l0_0");
+	});
+
+	it("gives the palm thenar and hypothenar pads in skin", async () => {
+		const res = await run(makeTool(), {
+			op: "figure",
+			height: 8,
+			skin: "#c98d68",
+			top: "#b03a2e",
+			trousers: "#33465f",
+		});
+		expect(res.isError).toBe(false);
+		const parts = res.details?.parts ?? [];
+		for (const side of ["l", "r"]) {
+			const thenar = parts.find(part => part.tag === `figure_thenar_${side}`);
+			const hypothenar = parts.find(part => part.tag === `figure_hypothenar_${side}`);
+			expect(thenar?.shape).toBe("sphere");
+			expect(hypothenar?.shape).toBe("sphere");
+			// pads are body volume, not a sleeve: clothing must not recolour them
+			expect(thenar?.color).toBe("#c98d68");
+			expect(hypothenar?.color).toBe("#c98d68");
+			expect(thenar?.label).toBe("thenar");
+			expect(hypothenar?.label).toBe("hypothenar");
+		}
+	});
+
+	it("sizes the middle-finger phalanges 50/30/20 of the finger", async () => {
+		const res = await run(makeTool(), { op: "figure", height: 8 });
+		expect(res.isError).toBe(false);
+		const parts = res.details?.parts ?? [];
+		const phalanx = (index: number) => parts.find(part => part.tag === `figure_finger_l1_${index}`)?.h;
+		const [proximal, middle, distal] = [phalanx(0), phalanx(1), phalanx(2)];
+		if (proximal === undefined || middle === undefined || distal === undefined) {
+			throw new Error("middle finger phalanges are missing");
+		}
+		const length = proximal + middle + distal;
+		expect(proximal).toBeCloseTo(length * 0.5, 6);
+		expect(middle).toBeCloseTo(length * 0.3, 6);
+		expect(distal).toBeCloseTo(length * 0.2, 6);
+		// the middle finger is 0.45 head units long at height 8
+		expect(length).toBeCloseTo(0.45, 6);
+	});
+
+	it("labels the parts of a placed figure group", async () => {
+		const res = await run(makeTool(), { op: "figure", tag: "crowd_a", x: 12, z: -8, height: 8 });
+		expect(res.isError).toBe(false);
+		const parts = res.details?.parts ?? [];
+		expect(parts.find(part => part.tag === "crowd_a_figure_palm_l")?.label).toBe("palm");
+		expect(parts.find(part => part.tag === "crowd_a_figure_finger_l0_0")?.label).toBe("finger");
+		expect(parts.find(part => part.tag === "crowd_a_figure_thumb_l_0")?.label).toBe("thumb");
+		expect(parts.find(part => part.tag === "crowd_a_figure_thenar_l")?.label).toBe("thenar");
+	});
+
+	it("labels doors and window grids, and labels an explicit part", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "massing", tiers: 2, baseWidth: 20, totalHeight: 40 });
+		await run(tool, { op: "windows", on: "tier1", rows: 2, cols: 3 });
+		const door = await run(tool, { op: "door", on: "tier1" });
+		expect(door.details?.parts.find(part => part.tag === "door_tier1")?.label).toBe("door");
+
+		const window = await run(tool, { op: "view", label: "window" });
+		expect(window.text).toContain("tier1");
+		const frame = await run(tool, { op: "view", label: "frame" });
+		expect(frame.text).toContain("tier1");
+		const doorView = await run(tool, { op: "view", label: "door" });
+		expect(doorView.text).toContain("door_tier1");
+
+		const explicit = await run(tool, {
+			op: "part",
+			tag: "shop_window",
+			label: "window",
+			w: 1,
+			h: 1,
+			d: 0.1,
+			y: 0,
+		});
+		expect(explicit.text).toContain("[window]");
+		expect(explicit.details?.parts.find(part => part.tag === "shop_window")?.label).toBe("window");
 	});
 
 	it("flags a roof slab over a cutaway and puts the camera outside the building", async () => {
@@ -461,15 +904,15 @@ describe("scene3d", () => {
 		expect(part?.z).toBe(-30);
 		// the reply exposes the placement instead of only the y value
 		expect(res.text).toContain("at x=15.0");
-		expect(res.text).toContain("y 0.0..10.0");
+		expect(res.text).toContain("y 0.00..10.0");
 	});
 
-	it("rejects a part that names a host but does not touch it", async () => {
+	it("auto-places an attached part whose explicit coordinates miss the host", async () => {
 		const tool = makeTool();
 		await run(tool, { op: "part", tag: "ground", x: 0, y: 0, z: 0, w: 100, h: 0.2, d: 100 });
 		const res = await run(tool, { op: "part", tag: "canopy", on: "ground", y: 5, w: 3, h: 2, d: 3 });
-		expect(res.isError).toBe(true);
-		expect(res.text).toContain("does not touch");
+		expect(res.isError).toBe(false);
+		expect(res.text).toContain("auto-placed on ground");
 	});
 
 	it("defaults the dimensions a round shape does not distinguish", async () => {

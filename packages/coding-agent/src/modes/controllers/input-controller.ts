@@ -697,6 +697,9 @@ export class InputController {
 		for (const key of this.ctx.keybindings.getKeys("app.session.resume")) {
 			this.ctx.editor.setCustomKeyHandler(key, () => this.ctx.showSessionSelector());
 		}
+		for (const key of this.ctx.keybindings.getKeys("app.session.save")) {
+			this.ctx.editor.setCustomKeyHandler(key, () => this.ctx.handleSaveSessionCommand());
+		}
 		for (const key of this.ctx.keybindings.getKeys("app.message.followUp")) {
 			this.ctx.editor.setCustomKeyHandler(key, () => void this.handleFollowUp());
 		}
@@ -715,9 +718,17 @@ export class InputController {
 		const hubKeys = new Set([
 			...this.ctx.keybindings.getKeys("app.agents.hub"),
 			...this.ctx.keybindings.getKeys("app.session.observe"),
+			...this.ctx.keybindings.getKeys("app.session.save"),
 		]);
 		for (const key of hubKeys) {
-			this.ctx.editor.setCustomKeyHandler(key, () => this.ctx.showAgentHub());
+			this.ctx.editor.setCustomKeyHandler(key, async () => {
+				// RAM MODE ON: ctrl+s persists the session to disk first.
+				if (!this.ctx.sessionManager.getSessionFile() && this.ctx.sessionManager.getEntries().length > 0) {
+					await this.ctx.handleSaveSessionCommand();
+					return;
+				}
+				this.ctx.showAgentHub();
+			});
 		}
 
 		// Double-tap left arrow on an empty editor: opens the agent hub from the

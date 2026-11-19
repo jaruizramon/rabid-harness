@@ -18,6 +18,10 @@ import type { BitchSlapVerdict } from "./bitch-slap";
 const NUMBER = new Intl.NumberFormat("en-US");
 /** Cells in each gauge. */
 const CELLS = 10;
+/** CAIBI label painted in full-rainbow when active. */
+const CAIBI_TEXT = "CAIBI";
+/** Milliseconds for one full hue rotation of the rainbow CAIBI label. */
+const CAIBI_GLOW_PERIOD_MS = 1500;
 
 /** Mode label + effective budget for the readout. */
 export interface RabidModeReadout {
@@ -45,7 +49,7 @@ export interface TokenRatePanelHost {
 	mode?(): RabidModeReadout | undefined;
 	reasoning?(): ReasoningReadout | undefined;
 	context?(): ContextReadout | undefined;
-	/** Watchdog readout for the header row: can I bitch slap it? */
+	/** Watchdog readout for the header row: CAIBI */
 	slap?(): BitchSlapVerdict | undefined;
 }
 
@@ -58,6 +62,26 @@ function gauge(fraction: number, thresholdFraction?: number): string {
 		bar += index === marker ? "┊" : index < filled ? "█" : "░";
 	}
 	return bar;
+}
+
+/** Paint each character of `word` with an HSL hue from `[from, to]`,
+ *  offset by `phaseMs` so successive renders shimmer like the magic-keyword gradients.
+ *  When `Bun.color` is unavailable (e.g. in tests), falls back to a single warning colour. */
+function rainbowPaint(word: string, from: number, to: number, phaseMs: number): string {
+	const len = word.length;
+	if (len === 0) return word;
+	// Detect color mode the same way gradient-highlight does.
+	const mode = typeof theme === "undefined" ? "truecolor" : theme.getColorMode();
+	const format = mode === "truecolor" ? "ansi-16m" : "ansi-256";
+	let out = "";
+	const t = (phaseMs / CAIBI_GLOW_PERIOD_MS) % 1;
+	for (let i = 0; i < len; i++) {
+		const hue = (from + (to - from) * ((i / len + t) % 1)) % 360;
+		const color = Bun.color(`hsl(${Math.round(hue)}, 90%, 62%)`, format);
+		out += color ?? theme.fg("warning", "");
+		out += word[i];
+	}
+	return out;
 }
 
 export class TokenRatePanel implements Component {
@@ -106,10 +130,12 @@ export class TokenRatePanel implements Component {
 		const row = truncateToWidth(`${padding(1)}${parts.join(theme.fg("muted", " · "))}`, width);
 		const slap = this.#host.slap?.();
 		if (slap === undefined) return [row];
-		const header = `${theme.fg("muted", "can I bitch slap it?")}  ${theme.fg(
-			slap === "nah" ? "dim" : "warning",
-			slap === "nah" ? "nah" : "bitchslapping...",
-		)}`;
+		const isSlapping = slap === "bitchslapping";
+		const label = isSlapping
+			? rainbowPaint(CAIBI_TEXT, 0, 360, Date.now())
+			: theme.fg("muted", CAIBI_TEXT);
+		const status = theme.fg(slap === "nah" ? "dim" : "warning", slap === "nah" ? "nah" : "CAIBI-ing...");
+		const header = `${label}  ${status}`;
 		return [truncateToWidth(`${padding(1)}${header}`, width), row];
 	}
 }

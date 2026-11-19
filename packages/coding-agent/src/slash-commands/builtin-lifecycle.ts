@@ -208,6 +208,15 @@ export const BUILTIN_LIFECYCLE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> =
 		},
 	},
 	{
+		name: "dement",
+		icon: "eraser",
+		description: "Zero out everything — session file, artifacts, and in-memory data — then start fresh",
+		handleTui: async (_command, runtime) => {
+			clearSubmittedText(runtime);
+			await runtime.ctx.handleDementCommand();
+		},
+	},
+	{
 		name: "compact",
 		icon: "compress",
 		description: "Manually compact the session context",

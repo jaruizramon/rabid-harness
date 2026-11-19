@@ -6069,6 +6069,13 @@ export class SessionMaintenance {
 				providerReplayThroughEntryId = compactResult.providerReplayThroughEntryId;
 			}
 
+			// `preparation.tokensBefore` is the last billed prompt. A mid-turn pass runs
+			// after a tool result the provider has never seen, so the live trigger size
+			// the decision used — and the context meter shows — is the honest collapse
+			// point; the armed-speculation path already prefers it. Manual passes carry
+			// no trigger and keep the prepared value.
+			tokensBefore = options.triggerContextTokens ?? tokensBefore;
+
 			return await this.#commitAutoCompactionResult({
 				summary,
 				shortSummary,

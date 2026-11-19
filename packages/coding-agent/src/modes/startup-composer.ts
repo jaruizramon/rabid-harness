@@ -61,7 +61,14 @@ export class ComposerLease {
 
 	/** Stop an unadopted composer when startup exits before InteractiveMode. */
 	dispose(): void {
-		if (!this.#adopted) this.composer.stop();
+		if (this.#adopted) return;
+		// Best-effort: the final shutdown render can hit editor callbacks bound by a
+		// half-constructed InteractiveMode; that must not mask the real startup error.
+		try {
+			this.composer.stop();
+		} catch (error) {
+			console.error(`Failed to stop startup composer: ${String(error)}`);
+		}
 	}
 }
 

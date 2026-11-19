@@ -53,17 +53,24 @@ const GROUND_EPSILON = 0.5;
 const CONTACT_EPSILON = 0.05;
 /** Cornice projection in metres; a 40% rule on a 200 m tower is a 10 m ledge. */
 const MAX_CORNICE_OVERHANG = 1.2;
+/** Hosts `radial` can ring: round in plan, so one radius describes the whole copy. */
+const ROUND_HOSTS: Record<string, true> = { cylinder: true, frustum: true, cone: true, dome: true, sphere: true };
 
 const Op = type(
-	'"city" | "massing" | "windows" | "cornice" | "door" | "mast" | "carve" | "slice" | "curve" | "building" | "figure" | "part" | "view" | "validate" | "reset" | "emit"',
+	'"city" | "massing" | "windows" | "cornice" | "door" | "mast" | "carve" | "slice" | "curve" | "building" | "figure" | "part" | "view" | "validate" | "groom" | "reset" | "emit"',
 );
 const Build = type('"slim" | "regular" | "heavy"');
-const Shape = type('"box" | "sphere" | "capsule" | "cone" | "frustum" | "wedge" | "dome"');
+const Shape = type(
+	'"box" | "cylinder" | "sphere" | "capsule" | "cone" | "frustum" | "chamfered" | "torus" | "icosahedron" | "sign" | "wedge" | "dome"',
+);
 const Material = type('"stone" | "glass" | "metal" | "window" | "accent"');
 
 /** One entry of a batched `op: "part"` call. Same fields as a single part. */
 const PartSpec = type({
 	tag: type("string").describe("unique tag for this piece"),
+	"label?": type("string").describe(
+		"human-readable category: finger, palm, thumb, window, door, frame, wall, roof, …",
+	),
 	"shape?": Shape,
 	"w?": type("number").describe("width (diameter for round shapes)"),
 	"h?": type("number").describe("height; sphere defaults to w"),
@@ -79,9 +86,17 @@ const PartSpec = type({
 	"color?": type("string"),
 	"topWidth?": type("number"),
 	"sides?": type("number"),
+	"chamfer?": type("number").describe("chamfered: absolute corner cut depth"),
+	"text?": type("string").describe("sign: text drawn on the panel (max 80 chars)"),
+	"textColor?": type("string").describe("sign: text hex (default white)"),
+	"background?": type("string").describe("sign: panel background hex (default near-black)"),
 	"high?": type('"front" | "back" | "left" | "right"'),
 	"lift?": type("number"),
 	"profile?": type('"onion" | "bell" | "hemisphere" | "ogee" | "pointed"'),
+	"radial?": type("number").describe(
+		"part: copies evenly ringed around a round host; needs on. 2-64 (fins, legs, bolts, columns)",
+	),
+	"start?": type("number").describe("part radial: angle of the first copy about the host, degrees (default 0)"),
 	"rotX?": type("number"),
 	"rotY?": type("number"),
 	"rotZ?": type("number"),
@@ -96,12 +111,28 @@ const scene3dSchema = type({
 	"cutaway?": type("boolean").describe(
 		"building: remove the front and right walls and the ceilings (default false — a closed house)",
 	),
+	"partitions?": type("boolean").describe(
+		"building: add interior partition walls and an interior door (default true for closed, false for cutaway)",
+	),
 	"roof?": type('"flat" | "hip" | "gable"').describe("building: roof form, default hip"),
 	"stairs?": type("boolean").describe("building: emit a stair between storeys (default true)"),
 	"windowSpacing?": type("number").describe("building: target distance between window centres, default 2.4"),
 	"bays?": type("number").describe("building: window bays per facade, overriding windowSpacing"),
 	"fingers?": type("boolean").describe("figure: emit phalanges (default true)"),
 	"face?": type("boolean").describe("figure: emit eyes, nose and ears (default true)"),
+	"skin?": type("string").describe(
+		"figure: skin hex (#rrggbb or #rgb) for head, neck, hands and uncovered limbs; no extra geometry",
+	),
+	"top?": type("string").describe(
+		"figure: shirt/top hex; recolours chest, shoulders and upper arms — never adds a garment solid",
+	),
+	"trousers?": type("string").describe(
+		"figure: trousers/skirt hex; recolours pelvis, thighs, knees and shins, including the crotch",
+	),
+	"shoes?": type("string").describe("figure: shoe hex for the feet"),
+	"sleeves?": type('"short" | "long"').describe(
+		"figure: long sleeves recolour the forearms with `top` (default short)",
+	),
 	"blocks?": type("number").describe(`city: square grid of blocks per side, 1-${MAX_BLOCKS} (default 4)`),
 	"blocksX?": type("number").describe(`city: blocks along x, 1-${MAX_BLOCKS}; overrides the square grid`),
 	"blocksZ?": type("number").describe(`city: blocks along z, 1-${MAX_BLOCKS}; overrides the square grid`),
@@ -126,7 +157,9 @@ const scene3dSchema = type({
 	"base?": type('"plain" | "plinth" | "arcade" | "shopfront" | "rusticated"').describe(
 		"massing: ground treatment; a style overrides it",
 	),
-	"sides?": type("number").describe("part: polygon sides for shape=frustum, 3-24 (8 makes a chamfered tower)"),
+	"sides?": type("number").describe(
+		"part: polygon sides for shape=frustum, 3-24 — 4 = box (default), 8 = octagon, 24 ≈ round",
+	),
 	"baseWidth?": type("number").describe("width of the lowest tier, in scene units"),
 	"taper?": type("number").describe("width of each tier over the one below, 0.6-0.95"),
 	"totalHeight?": type("number").describe("height of the whole stack"),
@@ -156,9 +189,12 @@ const scene3dSchema = type({
 	"drop?": type("number").describe("slice/curve: height lost across the ramp or the arc (default 25% of the height)"),
 	"angle?": type("number").describe("slice: descent in degrees instead of `drop`"),
 	"segments?": type("number").describe("curve: segments along the arc, 2-64"),
-	"radius?": type("number").describe("curve: radius of the arc"),
+	"radius?": type("number").describe("curve: arc radius; groom: player clearance radius (default 0.3)"),
+	"from?": type("string").describe("groom: anchor tag or label to start the path trace from"),
+	"to?": type("string").describe("groom: anchor tag or label to reach"),
+	"cell?": type("number").describe("groom: navigation grid cell size in scene units (default 0.25)"),
 	"sweep?": type("number").describe("curve: arc sweep in degrees, default 90"),
-	"start?": type("number").describe("curve: start angle in degrees"),
+	"start?": type("number").describe("curve/part radial: start angle in degrees"),
 
 	"depth?": type("number").describe("carve: how deep the opening cuts; omit to cut through the host"),
 	"rows?": type("number").describe("window rows"),
@@ -169,11 +205,25 @@ const scene3dSchema = type({
 	"tag?": type("string").describe(
 		"part: unique tag. building/massing/figure: base tag; passing it allows another group and prefixes every generated tag",
 	),
-	"shape?": Shape.describe("box (default), sphere, capsule, cone, frustum"),
-	"topWidth?": type("number").describe("frustum: width of the top face; defaults to w"),
+	"label?": type("string").describe(
+		"part: human-readable category: finger, palm, thumb, window, door, frame, wall, roof, …",
+	),
+	"shape?": Shape.describe(
+		"box (default), cylinder, sphere, capsule, cone, frustum (tapered polygon), chamfered, torus, icosahedron, sign (text panel), wedge, dome",
+	),
+	"topWidth?": type("number").describe(
+		"frustum: width of the top face, not a taper fraction; defaults to w (a straight prism); 0 < topWidth <= 4w",
+	),
+	"chamfer?": type("number").describe("chamfered: absolute corner cut depth"),
+	"text?": type("string").describe("sign: text drawn on the panel (max 80 chars)"),
+	"textColor?": type("string").describe("sign: text hex (default white)"),
+	"background?": type("string").describe("sign: panel background hex (default near-black)"),
 	"rotX?": type("number").describe("rotation about X in degrees (pitched roofs, ramps)"),
 	"rotY?": type("number").describe("rotation about Y in degrees (turns the part or a whole building/massing)"),
 	"rotZ?": type("number").describe("rotation about Z in degrees"),
+	"radial?": type("number").describe(
+		"part: copies evenly ringed around a round host (`on`); 2-64. Use it for fins, legs, bolts and columns instead of computing x/z by hand",
+	),
 	"detail?": type('"none" | "openings" | "relief"').describe(
 		"building: facade detail budget — openings only, or openings plus pilasters, sills and string courses",
 	),
@@ -188,7 +238,7 @@ const scene3dSchema = type({
 		.atMostLength(MAX_PARTS)
 		.describe("part: batch of pieces; each entry takes the same fields as a single part"),
 	"preview?": type("boolean").describe(
-		"emit: return street-level and aerial screenshots of the written scene (default false)",
+		"emit: return three-quarter and aerial screenshots of the written scene (default false)",
 	),
 	"path?": type("string").describe("where to write the html on emit (default scene3d.html)"),
 });
@@ -264,6 +314,7 @@ const OP_FIELDS: Record<string, ReadonlySet<string>> = {
 		"storeyHeight",
 		"wallThickness",
 		"cutaway",
+		"partitions",
 		"roof",
 		"stairs",
 		"windowSpacing",
@@ -275,10 +326,26 @@ const OP_FIELDS: Record<string, ReadonlySet<string>> = {
 		"base",
 		"tiers",
 	]),
-	figure: new Set(["op", "tag", "x", "z", "rotY", "height", "build", "fingers", "face"]),
+	figure: new Set([
+		"op",
+		"tag",
+		"x",
+		"z",
+		"rotY",
+		"height",
+		"build",
+		"fingers",
+		"face",
+		"skin",
+		"top",
+		"trousers",
+		"shoes",
+		"sleeves",
+	]),
 	part: new Set([
 		"op",
 		"tag",
+		"label",
 		"shape",
 		"w",
 		"h",
@@ -294,12 +361,18 @@ const OP_FIELDS: Record<string, ReadonlySet<string>> = {
 		"color",
 		"topWidth",
 		"sides",
+		"chamfer",
+		"text",
+		"textColor",
+		"background",
 		"high",
 		"lift",
 		"profile",
 		"rotX",
 		"rotY",
 		"rotZ",
+		"radial",
+		"start",
 		"parts",
 	]),
 	windows: new Set(["op", "on", "rows", "cols"]),
@@ -325,7 +398,8 @@ const OP_FIELDS: Record<string, ReadonlySet<string>> = {
 		"color",
 	]),
 	emit: new Set(["op", "path", "preview"]),
-	view: new Set(["op", "tag"]),
+	view: new Set(["op", "tag", "label"]),
+	groom: new Set(["op", "from", "to", "radius", "cell"]),
 	validate: new Set(["op"]),
 	reset: new Set(["op"]),
 };
@@ -356,7 +430,21 @@ function rejectUnknownFields(value: Record<string, unknown>, known: ReadonlySet<
 
 export interface Scene3DPart {
 	readonly tag: string;
-	readonly shape: "box" | "cylinder" | "sphere" | "capsule" | "cone" | "frustum" | "chamfered" | "wedge" | "dome";
+	/** Human-readable category (finger, palm, window, door, frame, …), not a unique id. */
+	readonly label?: string;
+	readonly shape:
+		| "box"
+		| "cylinder"
+		| "sphere"
+		| "capsule"
+		| "cone"
+		| "frustum"
+		| "chamfered"
+		| "torus"
+		| "icosahedron"
+		| "sign"
+		| "wedge"
+		| "dome";
 	readonly topWidth?: number;
 	readonly sides?: number;
 	/** wedge: the side where the ramp is tallest */
@@ -367,6 +455,10 @@ export interface Scene3DPart {
 	readonly profile?: "onion" | "bell" | "hemisphere" | "ogee" | "pointed";
 	/** absolute corner cut depth for shape=chamfered */
 	readonly chamfer?: number;
+	/** sign: text and colours */
+	readonly text?: string;
+	readonly textColor?: string;
+	readonly background?: string;
 	readonly host?: string;
 	readonly rot?: readonly [number, number, number];
 	readonly x: number;
@@ -421,6 +513,10 @@ interface SceneState {
 	limit: number;
 	/** the file `emit` last wrote, so `view` can report real state after a compaction */
 	lastEmit?: { path: string; parts: number };
+	/** part counts per emitted path, kept across reset so overwriting a scene is visible */
+	emits: Map<string, number>;
+	/** building used cutaway walls; the eye preview should sit inside */
+	interior?: boolean;
 }
 
 const SCENES = new WeakMap<ToolSession, SceneState>();
@@ -428,7 +524,7 @@ const SCENES = new WeakMap<ToolSession, SceneState>();
 function stateFor(session: ToolSession): SceneState {
 	let state = SCENES.get(session);
 	if (!state) {
-		state = { parts: [], limit: MAX_PARTS };
+		state = { parts: [], limit: MAX_PARTS, emits: new Map() };
 		SCENES.set(session, state);
 	}
 	return state;
@@ -652,23 +748,56 @@ function touches(a: Scene3DPart, b: Scene3DPart, epsilon = CONTACT_EPSILON): boo
  * repeat its diameter three times; a box is. The error names the missing field
  * so a small model can fix the call instead of guessing.
  */
+/** Two decimals below one unit, so a 0.02 detail never reads as 0.0. */
+function fmtDim(value: number): string {
+	return value < 1 ? value.toFixed(2) : value.toFixed(1);
+}
+
 function partDimensions(
 	shape: Scene3DPart["shape"],
 	params: Scene3DParams,
 ): { readonly w: number; readonly h: number; readonly d: number } {
 	const w = params.w;
 	if (w === undefined || !Number.isFinite(w) || w <= 0) throw new Error("w must be a positive number");
-	const h = params.h ?? (shape === "sphere" ? w : undefined);
+	const h =
+		params.h ??
+		(shape === "sphere" || shape === "icosahedron"
+			? w
+			: shape === "torus"
+				? Math.max(0.1, w * 0.2)
+				: shape === "sign"
+					? Math.max(0.2, w * 0.25)
+					: undefined);
 	if (h === undefined || !Number.isFinite(h) || h <= 0) {
 		throw new Error(`h must be a positive number for shape=${shape}`);
 	}
 	const d =
 		params.d ??
-		(shape === "sphere" || shape === "capsule" || shape === "cone" || shape === "frustum" || shape === "dome"
+		(shape === "sphere" ||
+		shape === "capsule" ||
+		shape === "cone" ||
+		shape === "cylinder" ||
+		shape === "frustum" ||
+		shape === "dome" ||
+		shape === "icosahedron"
 			? w
-			: undefined);
+			: shape === "torus"
+				? h
+				: shape === "sign"
+					? 0.05
+					: undefined);
 	if (d === undefined || !Number.isFinite(d) || d <= 0) {
 		throw new Error(`d must be a positive number for shape=${shape}`);
+	}
+	const minimum = 0.02;
+	if (w < minimum || h < minimum || d < minimum) {
+		throw new Error(
+			`w/h/d must be at least ${minimum} scene units; thin details need 0.05-0.1 to render. ` +
+				`Got ${w}x${h}x${d}.`,
+		);
+	}
+	if (shape === "torus" && w <= h + minimum) {
+		throw new Error("torus: w is the outer diameter and h is the tube diameter; w must exceed h");
 	}
 	return { w, h, d };
 }
@@ -962,8 +1091,22 @@ function buildMassingGroup(state: SceneState, params: Scene3DParams): string {
 	const header = style
 		? `massing: ${style.rule.label} — ${style.rule.reads}\n  ${tiers} tier${tiers === 1 ? "" : "s"}, ${planRatio.toFixed(2)} plan ratio, ${style.corners} corners, ${style.crown} crown, ${style.base} base, ${style.opening} openings, ${style.ornament} ornament`
 		: `massing: ${tiers} tiers, total height ${y.toFixed(1)}`;
+	// Width is the measurement a reference image does not hand over: report the silhouette
+	// and the compounded setback so a needle can be caught before the render.
+	const midShaft = tiersBuilt[Math.floor(tiersBuilt.length / 2)]?.w ?? base;
+	const topWidth = tiersBuilt.at(-1)?.w ?? base;
+	const aspect = total / midShaft;
+	const widthCaution =
+		aspect > 12
+			? " — check the reference; a shaft this slender reads as a needle unless it is deliberate"
+			: topWidth / base < 0.4 && tiers >= 3
+				? " — setbacks remove most of the base; check the reference crown/shaft ratio"
+				: "";
+	const widthLine =
+		`width: base ${base.toFixed(1)}, mid-shaft ${midShaft.toFixed(1)}, top ${topWidth.toFixed(1)}` +
+		` · height/shaft ${aspect.toFixed(1)}:1${widthCaution}`;
 	const notes = style && style.notes.length > 0 ? ["", ...style.notes.map(note => `note: ${note}`)] : [];
-	return [header, ...rows, ...notes].join("\n");
+	return [header, widthLine, ...rows, ...notes].join("\n");
 }
 
 function addWindows(state: SceneState, params: Scene3DParams): string {
@@ -1037,7 +1180,10 @@ function addCornice(state: SceneState, params: Scene3DParams): string {
 		w: host.w + overhang * 2,
 		h: height,
 		d: host.d + overhang * 2,
-		material: params.material ?? "stone",
+		material:
+			params.material === undefined || (params.material === "stone" && params.color !== undefined)
+				? "accent"
+				: params.material,
 		host: host.tag,
 	});
 	return `${tag}: ${(host.w + overhang * 2).toFixed(1)} wide at y=${(host.y + host.h - height).toFixed(1)}`;
@@ -1287,6 +1433,17 @@ function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 	const girth = params.build === "slim" ? 0.86 : params.build === "heavy" ? 1.18 : 1;
 	const material = params.material ?? "stone";
 	const hu = H / 8; // head unit
+	// A garment is a colour on the body volume, never a second solid: `top`, `trousers`
+	// and `shoes` tint the parts they cover and add no parts. A dressed figure with
+	// no explicit `skin` gets a skin tone rather than a stone mannequin.
+	const tint = (value: string | undefined): string | undefined =>
+		value === undefined ? undefined : normalizeColor(value);
+	const top = tint(params.top);
+	const trousers = tint(params.trousers);
+	const shoes = tint(params.shoes);
+	const dressed = top !== undefined || trousers !== undefined || shoes !== undefined;
+	const skin = tint(params.skin) ?? (dressed ? "#c98d68" : undefined);
+	const sleevesLong = params.sleeves === "long";
 	const push = (
 		tag: string,
 		shape: Scene3DPart["shape"],
@@ -1298,8 +1455,25 @@ function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 		d: number,
 		host?: string,
 		mat = material,
+		color?: string,
+		topWidth?: number,
+		rot?: readonly [number, number, number],
 	) => {
-		state.parts.push({ tag, shape, x, y, z, w, h, d, material: mat, ...(host ? { host } : {}) });
+		state.parts.push({
+			tag,
+			shape,
+			x,
+			y,
+			z,
+			w,
+			h,
+			d,
+			material: color === undefined ? mat : "accent",
+			...(color === undefined ? {} : { color }),
+			...(topWidth === undefined ? {} : { topWidth }),
+			...(rot === undefined ? {} : { rot }),
+			...(host ? { host } : {}),
+		});
 	};
 
 	// heights, bottom-up, normalised so the figure spans exactly H
@@ -1313,12 +1487,60 @@ function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 
 	let y = 0;
 	// feet
-	push("figure_foot_l", "box", -legX, y, 0.15 * hu, 0.55 * hu * girth, footH, 1.0 * hu);
-	push("figure_foot_r", "box", legX, y, 0.15 * hu, 0.55 * hu * girth, footH, 1.0 * hu);
+	push(
+		"figure_foot_l",
+		"box",
+		-legX,
+		y,
+		0.15 * hu,
+		0.55 * hu * girth,
+		footH,
+		1.0 * hu,
+		undefined,
+		material,
+		shoes ?? skin,
+	);
+	push(
+		"figure_foot_r",
+		"box",
+		legX,
+		y,
+		0.15 * hu,
+		0.55 * hu * girth,
+		footH,
+		1.0 * hu,
+		undefined,
+		material,
+		shoes ?? skin,
+	);
 	y += footH;
 	// shins + knees
-	push("figure_shin_l", "capsule", -legX, y, 0, 0.62 * hu * girth, shinH, 0.62 * hu * girth, "figure_foot_l");
-	push("figure_shin_r", "capsule", legX, y, 0, 0.62 * hu * girth, shinH, 0.62 * hu * girth, "figure_foot_r");
+	push(
+		"figure_shin_l",
+		"capsule",
+		-legX,
+		y,
+		0,
+		0.62 * hu * girth,
+		shinH,
+		0.62 * hu * girth,
+		"figure_foot_l",
+		material,
+		trousers ?? skin,
+	);
+	push(
+		"figure_shin_r",
+		"capsule",
+		legX,
+		y,
+		0,
+		0.62 * hu * girth,
+		shinH,
+		0.62 * hu * girth,
+		"figure_foot_r",
+		material,
+		trousers ?? skin,
+	);
 	push(
 		"figure_knee_l",
 		"sphere",
@@ -1329,6 +1551,8 @@ function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 		0.6 * hu,
 		0.62 * hu * girth,
 		"figure_shin_l",
+		material,
+		trousers ?? skin,
 	);
 	push(
 		"figure_knee_r",
@@ -1340,31 +1564,95 @@ function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 		0.6 * hu,
 		0.62 * hu * girth,
 		"figure_shin_r",
+		material,
+		trousers ?? skin,
 	);
 	y += shinH;
 	// thighs
-	push("figure_thigh_l", "capsule", -legX, y, 0, 0.85 * hu * girth, thighH, 0.85 * hu * girth, "figure_knee_l");
-	push("figure_thigh_r", "capsule", legX, y, 0, 0.85 * hu * girth, thighH, 0.85 * hu * girth, "figure_knee_r");
+	push(
+		"figure_thigh_l",
+		"capsule",
+		-legX,
+		y,
+		0,
+		0.85 * hu * girth,
+		thighH,
+		0.85 * hu * girth,
+		"figure_knee_l",
+		material,
+		trousers ?? skin,
+	);
+	push(
+		"figure_thigh_r",
+		"capsule",
+		legX,
+		y,
+		0,
+		0.85 * hu * girth,
+		thighH,
+		0.85 * hu * girth,
+		"figure_knee_r",
+		material,
+		trousers ?? skin,
+	);
 	y += thighH;
 	// pelvis, chest, neck, head
-	push("figure_pelvis", "frustum", 0, y, 0, 1.2 * hu * girth, pelvisH, 0.78 * hu, "figure_thigh_l");
-	(state.parts.at(-1) as { topWidth?: number }).topWidth = 1.35 * hu * girth;
+	push(
+		"figure_pelvis",
+		"frustum",
+		0,
+		y,
+		0,
+		1.2 * hu * girth,
+		pelvisH,
+		0.78 * hu,
+		"figure_thigh_l",
+		material,
+		trousers ?? skin,
+		1.35 * hu * girth,
+	);
 	y += pelvisH;
 	// ribcage tapers gently; a separate shoulder bar carries the width so the torso
 	// does not read as a fan
-	push("figure_chest", "frustum", 0, y, 0, 1.2 * hu * girth, chestH, 0.85 * hu, "figure_pelvis");
-	(state.parts.at(-1) as { topWidth?: number }).topWidth = 1.45 * hu * girth;
-	push("figure_shoulders", "box", 0, y + chestH - 0.42 * hu, 0, chestTop, 0.42 * hu, 0.8 * hu, "figure_chest");
+	push(
+		"figure_chest",
+		"frustum",
+		0,
+		y,
+		0,
+		1.2 * hu * girth,
+		chestH,
+		0.85 * hu,
+		"figure_pelvis",
+		material,
+		top ?? skin,
+		1.45 * hu * girth,
+	);
+	push(
+		"figure_shoulders",
+		"box",
+		0,
+		y + chestH - 0.42 * hu,
+		0,
+		chestTop,
+		0.42 * hu,
+		0.8 * hu,
+		"figure_chest",
+		material,
+		top ?? skin,
+	);
 	y += chestH;
-	push("figure_neck", "capsule", 0, y, 0, 0.38 * hu, neckH, 0.38 * hu, "figure_chest");
+	push("figure_neck", "capsule", 0, y, 0, 0.38 * hu, neckH, 0.38 * hu, "figure_chest", material, skin);
 	y += neckH;
-	push("figure_head", "sphere", 0, y, 0, 0.9 * hu, headH, 0.95 * hu, "figure_neck");
+	push("figure_head", "sphere", 0, y, 0, 0.9 * hu, headH, 0.95 * hu, "figure_neck", material, skin);
 
 	// arms, hanging from the shoulders
 	const shoulderY = y - neckH - chestH * 0.08;
 	const upperH = 1.5 * hu;
 	const foreH = 1.15 * hu;
 	const palmH = 0.55 * hu;
+	const palmW = 0.46 * hu * girth;
+	const palmD = 0.18 * hu;
 	for (const side of [-1, 1] as const) {
 		const s = side === -1 ? "l" : "r";
 		push(
@@ -1377,6 +1665,8 @@ function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 			0.55 * hu,
 			0.55 * hu * girth,
 			"figure_shoulders",
+			material,
+			top ?? skin,
 		);
 		push(
 			`figure_upperarm_${s}`,
@@ -1388,6 +1678,8 @@ function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 			upperH,
 			0.5 * hu * girth,
 			`figure_shoulder_${s}`,
+			material,
+			top ?? skin,
 		);
 		push(
 			`figure_forearm_${s}`,
@@ -1399,65 +1691,140 @@ function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 			foreH,
 			0.42 * hu * girth,
 			`figure_upperarm_${s}`,
+			material,
+			sleevesLong ? (top ?? skin) : skin,
 		);
-		const palmY = shoulderY - upperH - foreH + 0.35 * hu;
+		const palmTop = shoulderY - upperH - foreH + 0.35 * hu;
+		const palmBottom = palmTop - palmH;
 		push(
 			`figure_palm_${s}`,
-			"box",
+			"capsule",
 			side * shoulderX,
-			palmY - palmH,
+			palmBottom,
 			0,
-			0.5 * hu * girth,
+			palmW,
 			palmH,
-			0.18 * hu,
+			palmD,
 			`figure_forearm_${s}`,
+			material,
+			skin,
 		);
-
+		// Palmar muscle masses: a subtle thenar pad at the thumb base and a
+		// hypothenar pad at the little-finger base. They are body volumes, not
+		// garment solids, and they merge into the capsule palm.
+		push(
+			`figure_thenar_${s}`,
+			"sphere",
+			side * (shoulderX + palmW / 2 - 0.06 * hu),
+			palmBottom + 0.1 * hu,
+			0.045 * hu,
+			0.12 * hu,
+			0.16 * hu,
+			0.1 * hu,
+			`figure_palm_${s}`,
+			material,
+			skin,
+		);
+		push(
+			`figure_hypothenar_${s}`,
+			"sphere",
+			side * (shoulderX - palmW / 2 + 0.06 * hu),
+			palmBottom + 0.12 * hu,
+			0.035 * hu,
+			0.1 * hu,
+			0.14 * hu,
+			0.08 * hu,
+			`figure_palm_${s}`,
+			material,
+			skin,
+		);
 		if (params.fingers !== false) {
-			const pitch = (0.5 * hu * girth) / 4.5;
-			for (let f = 0; f < 4; f++) {
-				const fx = side * shoulderX - 2.5 * pitch + (f + 0.5) * pitch;
-				let fy = palmY - palmH;
-				const lengths = [0.22, 0.16, 0.12];
+			// Knuckle centres run lateral (index, nearest the thumb) to medial (little).
+			const pitch = palmW / 4.6;
+			const fingerW = pitch * 0.9;
+			const middle = 0.45 * hu;
+			// A flat palm gives every finger the same root line; an arched knuckle line
+			// needs a shaped palm edge, so the builder keeps the roots on the face.
+			const fingers = [{ ratio: 0.91 }, { ratio: 1.0 }, { ratio: 0.92 }, { ratio: 0.75 }] as const;
+			// proximal : middle : distal — the proximal phalanx is the longest bone
+			const phalanx = [0.5, 0.3, 0.2] as const;
+			const palmRadius = palmW / 2;
+			for (const [f, finger] of fingers.entries()) {
+				const dx = (1.5 - f) * pitch;
+				const fx = side * (shoulderX + dx);
+				const length = middle * finger.ratio;
+				// The capsule palm's rounded distal cap is the knuckle arch: an outer
+				// finger starts higher on the curve instead of floating off a flat edge.
+				const sag = palmRadius - Math.sqrt(Math.max(0, palmRadius * palmRadius - dx * dx));
+				let top = palmBottom + sag;
 				for (let p = 0; p < 3; p++) {
-					const fh = lengths[p]! * hu;
-					const tag = `figure_finger_${s}${f}_${p}`;
+					const h = length * phalanx[p]!;
+					const overlap = 0.03 * hu;
+					const partY = top - h + overlap;
 					push(
-						tag,
+						`figure_finger_${s}${f}_${p}`,
 						"capsule",
 						fx,
-						fy - fh,
-						0,
-						pitch * 0.62,
-						fh,
-						pitch * 0.62,
+						partY,
+						p * 0.008 * hu,
+						p === 2 ? fingerW * 1.06 : fingerW,
+						h,
+						p === 2 ? fingerW * 1.06 : fingerW,
 						p === 0 ? `figure_palm_${s}` : `figure_finger_${s}${f}_${p - 1}`,
+						material,
+						skin,
 					);
-					fy -= fh;
+					top = partY;
 				}
 			}
-			const thumbX = side * (shoulderX + 0.3 * hu);
+			// The thumb is its own digit: two phalanges, 0.72 of the middle finger,
+			// rooted on the radial edge and offset forward. Its tip lands at the index MCP.
+			const thumbW = fingerW * 1.25;
+			const thumbLen = middle * 0.72;
+			const prox = thumbLen * 0.58;
+			const dist = thumbLen * 0.42;
+			const proxAngle = 20;
+			const distAngle = 35;
+			const rad = (degrees: number) => (degrees * Math.PI) / 180;
+			const thumbRootX = side * (shoulderX + palmW / 2 - 0.07 * hu);
+			const thumbTopY = palmBottom + 0.12 * hu;
+			// `y` is a bottom face, and the mesh rotates about its centre: subtract half
+			// the height after placing the rotated top endpoint on the palm.
+			const proxCenterY = thumbTopY - (prox / 2) * Math.cos(rad(proxAngle));
+			const proxX = thumbRootX + side * (prox / 2) * Math.sin(rad(proxAngle));
 			push(
 				`figure_thumb_${s}_0`,
 				"capsule",
-				thumbX,
-				palmY - palmH * 0.4,
-				0.05 * hu,
-				pitch * 0.7,
-				0.16 * hu,
-				pitch * 0.7,
+				proxX,
+				proxCenterY - prox / 2,
+				0.08 * hu,
+				thumbW,
+				prox,
+				thumbW,
 				`figure_palm_${s}`,
+				material,
+				skin,
+				undefined,
+				[0, 0, side * proxAngle],
 			);
+			const proxBottomX = thumbRootX + side * prox * Math.sin(rad(proxAngle));
+			const proxBottomY = thumbTopY - prox * Math.cos(rad(proxAngle));
+			const distCenterY = proxBottomY + 0.015 * hu - (dist / 2) * Math.cos(rad(distAngle));
+			const distX = proxBottomX + side * (dist / 2) * Math.sin(rad(distAngle));
 			push(
 				`figure_thumb_${s}_1`,
 				"capsule",
-				thumbX,
-				palmY - palmH * 0.4 - 0.16 * hu,
-				0.05 * hu,
-				pitch * 0.65,
-				0.12 * hu,
-				pitch * 0.65,
+				distX,
+				distCenterY - dist / 2,
+				0.095 * hu,
+				thumbW * 0.9,
+				dist,
+				thumbW * 0.9,
 				`figure_thumb_${s}_0`,
+				material,
+				skin,
+				undefined,
+				[0, 0, side * distAngle],
 			);
 		}
 	}
@@ -1477,6 +1844,7 @@ function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 			0.1 * hu,
 			"figure_head",
 			"accent",
+			"#2a2f36",
 		);
 		push(
 			"figure_eye_r",
@@ -1489,6 +1857,7 @@ function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 			0.1 * hu,
 			"figure_head",
 			"accent",
+			"#2a2f36",
 		);
 		push(
 			"figure_nose",
@@ -1500,9 +1869,35 @@ function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 			0.28 * hu,
 			0.2 * hu,
 			"figure_head",
+			material,
+			skin,
 		);
-		push("figure_ear_l", "sphere", -0.45 * hu, headY + 0.5 * headH, 0, 0.12 * hu, 0.2 * hu, 0.12 * hu, "figure_head");
-		push("figure_ear_r", "sphere", 0.45 * hu, headY + 0.5 * headH, 0, 0.12 * hu, 0.2 * hu, 0.12 * hu, "figure_head");
+		push(
+			"figure_ear_l",
+			"sphere",
+			-0.45 * hu,
+			headY + 0.5 * headH,
+			0,
+			0.12 * hu,
+			0.2 * hu,
+			0.12 * hu,
+			"figure_head",
+			material,
+			skin,
+		);
+		push(
+			"figure_ear_r",
+			"sphere",
+			0.45 * hu,
+			headY + 0.5 * headH,
+			0,
+			0.12 * hu,
+			0.2 * hu,
+			0.12 * hu,
+			"figure_head",
+			material,
+			skin,
+		);
 	}
 
 	const tags = state.parts.filter(part => part.tag.startsWith("figure")).map(part => part.tag);
@@ -1517,6 +1912,7 @@ function buildFigureGroup(state: SceneState, params: Scene3DParams): string {
 /** A house shell from architectural dimensions: slabs split around openings, walls, stair. */
 function buildBuilding(state: SceneState, params: Scene3DParams): string {
 	const placement = groupPlacement(params, "building");
+	if (params.cutaway === true) state.interior = true;
 	if (!placement && state.parts.some(part => part.tag.startsWith("b_"))) {
 		throw new Error("a building already exists; pass tag (and x/z) to add another, or reset");
 	}
@@ -1561,6 +1957,7 @@ function buildBuildingGroup(state: SceneState, params: Scene3DParams): string {
 		params.roof === "flat" ? "flat" : params.roof === "gable" ? "gable" : (styleRoof ?? "hip");
 	const detail: "none" | "openings" | "relief" =
 		params.detail === "none" ? "none" : params.detail === "relief" ? "relief" : "openings";
+	const partitions = params.partitions ?? !cutaway;
 	const stairs = params.stairs !== false;
 	const spacing = finite(params.windowSpacing, "windowSpacing", 2.4);
 	// the style's bay grid decides how many openings a facade carries and how big they are;
@@ -1645,10 +2042,12 @@ function buildBuildingGroup(state: SceneState, params: Scene3DParams): string {
 			push(`b_wall_e_${i + 1}`, W / 2 - t / 2, floorY, 0, t, wallH, D, slabTag);
 		}
 
-		// interior partitions, kept clear of the stairwell
-		const partX = cutaway ? -W * 0.18 : W * 0.18;
-		push(`b_part_x_${i + 1}`, partX, floorY, 0, W * 0.55, wallH, t * 0.8, slabTag);
-		push(`b_part_z_${i + 1}`, -W * 0.22, floorY, 0, t * 0.8, wallH, D * 0.6, slabTag);
+		// interior partitions, kept clear of the stairwell; a cutaway room is open
+		if (partitions) {
+			const partX = cutaway ? -W * 0.18 : W * 0.18;
+			push(`b_part_x_${i + 1}`, partX, floorY, 0, W * 0.55, wallH, t * 0.8, slabTag);
+			push(`b_part_z_${i + 1}`, -W * 0.22, floorY, 0, t * 0.8, wallH, D * 0.6, slabTag);
+		}
 
 		const bays = Math.trunc(finite(params.bays, "bays", 0));
 		const count = bays > 0 ? Math.min(12, Math.max(1, bays)) : (gridW?.bays ?? Math.max(1, Math.round(W / spacing)));
@@ -1737,7 +2136,9 @@ function buildBuildingGroup(state: SceneState, params: Scene3DParams): string {
 				push("b_entry", -W * 0.22, floorY, D / 2 - t / 2, 1.0, 2.03, t * 1.8, "b_wall_s_1", "accent");
 			}
 		}
-		push(`b_door_${i + 1}`, -W * 0.22, floorY, 0, t * 0.9, 2.03, 0.81, `b_part_z_${i + 1}`, "accent");
+		if (partitions) {
+			push(`b_door_${i + 1}`, -W * 0.22, floorY, 0, t * 0.9, 2.03, 0.81, `b_part_z_${i + 1}`, "accent");
+		}
 
 		if (stairs && i < storeys - 1) {
 			for (let r = 1; r <= risers; r++) {
@@ -1829,13 +2230,17 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 			throw new Error(`scene would exceed ${MAX_PARTS} parts; split the batch`);
 		}
 		const lines: string[] = [];
+		// A batch is one edit: if entry 30 is rejected, entries 0-29 must not survive
+		// and turn the retry into a wall of "already exists" errors.
+		const snapshot = state.parts.slice();
 		for (const [index, spec] of params.parts.entries()) {
 			try {
 				rejectUnknownFields(spec as Record<string, unknown>, PART_KEYS, `parts[${index}]`);
 				lines.push(addPart(state, { ...params, parts: undefined, ...spec } as Scene3DParams));
 			} catch (error) {
+				state.parts = snapshot;
 				const message = error instanceof Error ? error.message : String(error);
-				throw new Error(`parts[${index}]: ${message}`);
+				throw new Error(`parts[${index}]: ${message} (the batch was rolled back)`);
 			}
 		}
 		return lines.join("\n");
@@ -1892,6 +2297,75 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 	const rz = params.rotZ !== undefined ? finite(params.rotZ, "rotZ", 0) : undefined;
 	const rot =
 		rx !== undefined || ry !== undefined || rz !== undefined ? ([rx ?? 0, ry ?? 0, rz ?? 0] as const) : undefined;
+	const label =
+		params.label
+			?.trim()
+			.replace(/[<>\u0000-\u001f]/g, "")
+			.slice(0, 60) || undefined;
+	const material =
+		params.material === undefined || (params.material === "stone" && params.color !== undefined)
+			? "accent"
+			: params.material;
+	// A ring of identical pieces around a shaft is the one placement a small model
+	// gets wrong every time: it types sin/cos by hand and buries the piece in the
+	// host. The tool owns the radius, the angle and the rotation, so the copies
+	// join the host and protrude by their own depth by construction.
+	const radialCount = params.radial === undefined ? undefined : Math.trunc(finite(params.radial, "radial", 0));
+	if (radialCount !== undefined) {
+		if (radialCount < 2 || radialCount > 64) {
+			throw new Error("radial must be 2-64: how many copies to ring around the host");
+		}
+		if (!host) throw new Error('radial needs on: "<host>" — the shaft the copies ring around');
+		if (!ROUND_HOSTS[host.shape]) {
+			throw new Error(
+				`radial needs a round host; "${host.tag}" is a ${host.shape}. On a box, place each side with mount left/right/front/back.`,
+			);
+		}
+		if (explicitX !== undefined || explicitZ !== undefined) {
+			throw new Error("radial derives x and z from the host; drop them (y is still yours)");
+		}
+		if (state.parts.some(part => part.tag.startsWith(`${tag}_`))) {
+			throw new Error(`tags ${tag}_1.. already exist; pass a different tag`);
+		}
+		const startAngle = finite(params.start, "start", 0);
+		const ringY = explicitY ?? host.y + host.h * at - (params.align === "bottom" ? 0 : h / 2);
+		// the host's radius at the copy's mid-height: a cylinder is w/2, a taper interpolates
+		const hostHalfWidth = (height: number): number => {
+			const bottom = host.w / 2;
+			const top = host.shape === "frustum" ? (host.topWidth ?? host.w) / 2 : host.shape === "cone" ? 0 : bottom;
+			const t = host.h > 0 ? Math.min(1, Math.max(0, (height - host.y) / host.h)) : 0;
+			return bottom + (top - bottom) * t;
+		};
+		// 0.01 into the host: a solid joint, not two coplanar faces that z-fight
+		const ring = hostHalfWidth(ringY + h / 2) + d / 2 - 0.01;
+		const copies: Scene3DPart[] = [];
+		for (let index = 0; index < radialCount; index++) {
+			const theta = startAngle + (360 * index) / radialCount;
+			const radians = (theta * Math.PI) / 180;
+			copies.push({
+				tag: `${tag}_${index + 1}`,
+				shape,
+				x: host.x + ring * Math.sin(radians),
+				y: ringY,
+				z: host.z + ring * Math.cos(radians),
+				w,
+				h,
+				d,
+				material,
+				...(label ? { label } : {}),
+				host: host.tag,
+				...(topWidth !== undefined ? { topWidth } : {}),
+				rot: [rx ?? 0, theta + (ry ?? 0), rz ?? 0],
+				...(params.color !== undefined ? { color: normalizeColor(params.color) } : {}),
+				...(shape === "dome" ? { profile: params.profile ?? "onion" } : {}),
+			});
+		}
+		state.parts.push(...copies);
+		return (
+			`${tag}: ${radialCount} x ${shape} ${fmtDim(w)}x${fmtDim(h)}x${fmtDim(d)} around "${host.tag}" at r=${fmtDim(ring)}, ` +
+			`y ${fmtDim(ringY)}..${fmtDim(ringY + h)} — tags ${tag}_1..${tag}_${radialCount}`
+		);
+	}
 	const record: Scene3DPart = {
 		tag,
 		shape,
@@ -1901,14 +2375,34 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 		w,
 		h,
 		d,
-		material: params.material ?? "stone",
+		material,
+		...(label ? { label } : {}),
 		...(host ? { host: host.tag } : {}),
 		...(topWidth !== undefined ? { topWidth } : {}),
 		...(rot ? { rot } : {}),
 		...(params.color !== undefined ? { color: normalizeColor(params.color) } : {}),
 		...(shape === "dome" ? { profile: params.profile ?? "onion" } : {}),
+		...(shape === "chamfered" && params.chamfer !== undefined ? { chamfer: params.chamfer } : {}),
+		...(shape === "sign"
+			? {
+					text: (params.text ?? "").replace(/[<>]/g, "").slice(0, 80),
+					...(params.textColor !== undefined ? { textColor: normalizeColor(params.textColor) } : {}),
+					...(params.background !== undefined ? { background: normalizeColor(params.background) } : {}),
+				}
+			: {}),
 	};
 	if (host && !touches(host, record)) {
+		// Explicit coordinates that miss the host are usually a small model copying a
+		// world position onto an attached part. Try the host-derived placement once;
+		// valid explicit placements never reach this branch.
+		if (explicitX !== undefined || explicitY !== undefined || explicitZ !== undefined) {
+			try {
+				const derived = addPart(state, { ...params, x: undefined, y: undefined, z: undefined });
+				return `${derived} (auto-placed on ${host.tag}; explicit coordinates did not touch the host)`;
+			} catch {
+				// Fall through to the precise original error.
+			}
+		}
 		const b = boxOf(record);
 		const hb = boxOf(host);
 		throw new Error(
@@ -1925,10 +2419,10 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 		);
 	}
 	state.parts.push(record);
-	const taperNote = topWidth !== undefined ? ` top=${topWidth.toFixed(1)}` : "";
+	const taperNote = topWidth !== undefined ? ` top=${fmtDim(topWidth)}` : "";
 	return (
-		`${tag}: ${shape} ${w.toFixed(1)}x${h.toFixed(1)}x${d.toFixed(1)}${taperNote} ` +
-		`at x=${px.toFixed(1)} y=${py.toFixed(1)} z=${pz.toFixed(1)} (y ${py.toFixed(1)}..${(py + h).toFixed(1)})`
+		`${tag}${label ? ` [${label}]` : ""}: ${shape} ${fmtDim(w)}x${fmtDim(h)}x${fmtDim(d)}${taperNote} ` +
+		`at x=${fmtDim(px)} y=${fmtDim(py)} z=${fmtDim(pz)} (y ${fmtDim(py)}..${fmtDim(py + h)})`
 	);
 }
 
@@ -2477,6 +2971,40 @@ function unparentedParts(parts: readonly Scene3DPart[]): string[] {
 	return parts.filter(part => part.host === undefined && part.y > GROUND_EPSILON).map(part => part.tag);
 }
 
+/** Actionable attachment hints: name the nearest floor/wall and the exact y to use. */
+function unparentedHints(parts: readonly Scene3DPart[]): string[] {
+	return parts
+		.filter(part => part.host === undefined && part.y > GROUND_EPSILON)
+		.map(part => {
+			const pb = boxOf(part);
+			const overlapping = parts.filter(other => {
+				if (other === part) return false;
+				const ob = boxOf(other);
+				return ob.x0 <= pb.x1 && ob.x1 >= pb.x0 && ob.z0 <= pb.z1 && ob.z1 >= pb.z0;
+			});
+			const floors = overlapping.filter(other => isFloorPart(other)).sort((a, b) => b.y + b.h - (a.y + a.h));
+			const wall = overlapping.find(other => {
+				const ob = boxOf(other);
+				return ob.y0 <= part.y && ob.y1 >= part.y + part.h;
+			});
+			const floorSupport = floors.find(
+				other => other.y + other.h >= part.y - 0.1 && other.y + other.h <= part.y + 0.3,
+			);
+			if (wall !== undefined && floorSupport === undefined) {
+				return `${part.tag}: wall ${wall.tag} spans this height; use on:"${wall.tag}", mount:"front"`;
+			}
+			const support = floorSupport ?? floors[0];
+			if (support !== undefined) {
+				const top = support.y + support.h;
+				return `${part.tag}: floor ${support.tag} top is y=${fmtDim(top)}; use on:"${support.tag}" or y=${fmtDim(top)}`;
+			}
+			if (wall !== undefined) {
+				return `${part.tag}: wall ${wall.tag} spans this height; use on:"${wall.tag}", mount:"front"`;
+			}
+			return `${part.tag}: no support; attach with on:"<host>" or move its bottom to y<=${GROUND_EPSILON}`;
+		});
+}
+
 export interface SceneProblem {
 	readonly code:
 		| "unparented"
@@ -2489,7 +3017,9 @@ export interface SceneProblem {
 		| "sliver"
 		| "coplanar"
 		| "duplicate"
-		| "overlap";
+		| "overlap"
+		| "slender"
+		| "floor-apron";
 	readonly parts: readonly string[];
 	readonly message: string;
 }
@@ -2502,6 +3032,18 @@ function boxOf(part: Scene3DPart) {
 		y1: part.y + part.h,
 		z0: part.z - part.d / 2,
 		z1: part.z + part.d / 2,
+	};
+}
+
+function unionBounds(parts: Scene3DPart[]) {
+	const boxes = parts.map(boxOf);
+	return {
+		x0: Math.min(...boxes.map(box => box.x0)),
+		x1: Math.max(...boxes.map(box => box.x1)),
+		y0: Math.min(...boxes.map(box => box.y0)),
+		y1: Math.max(...boxes.map(box => box.y1)),
+		z0: Math.min(...boxes.map(box => box.z0)),
+		z1: Math.max(...boxes.map(box => box.z1)),
 	};
 }
 
@@ -2764,6 +3306,56 @@ function validateScene(parts: readonly Scene3DPart[]): SceneProblem[] {
 		}
 	}
 
+	// A massing whose shaft is far thinner than its height is usually a width error, not a style:
+	// height is read from the reference, width is guessed. Warn; let the agent check the reference.
+	const towerGroups = new Map<string, Scene3DPart[]>();
+	for (const part of parts) {
+		const match = /^(.*?)_?tier\d+$/.exec(part.tag);
+		if (match === null) continue;
+		const key = match[1] ?? "";
+		const group = towerGroups.get(key);
+		if (group === undefined) towerGroups.set(key, [part]);
+		else group.push(part);
+	}
+	for (const [key, group] of towerGroups) {
+		if (group.length < 2) continue;
+		const height = Math.max(...group.map(part => part.y + part.h)) - Math.min(...group.map(part => part.y));
+		const width = Math.max(...group.map(part => boxOf(part).x1)) - Math.min(...group.map(part => boxOf(part).x0));
+		const ratio = height / Math.max(width, 1e-6);
+		if (ratio > 12) {
+			problems.push({
+				code: "slender",
+				parts: group.map(part => part.tag),
+				message:
+					`${key ? `${key}: ` : ""}height/shaft width = ${ratio.toFixed(1)}:1; ` +
+					"check the reference width (podium/bays) — a needle is often a width error",
+			});
+		}
+	}
+
+	// An interior floor should be the playable footprint, not a tabletop under the level.
+	const isFloor = (part: Scene3DPart): boolean => part.label === "floor" || /(^|_)floor($|_)/.test(part.tag);
+	const isWall = (part: Scene3DPart): boolean => part.label === "wall" || /(^|_)wall($|_)/.test(part.tag);
+	const floorParts = parts.filter(isFloor);
+	const wallParts = parts.filter(isWall);
+	if (floorParts.length > 0 && wallParts.length > 0) {
+		const floorBox = unionBounds(floorParts);
+		const wallBox = unionBounds(wallParts);
+		const apron = Math.max(
+			wallBox.x0 - floorBox.x0,
+			floorBox.x1 - wallBox.x1,
+			wallBox.z0 - floorBox.z0,
+			floorBox.z1 - wallBox.z1,
+		);
+		if (apron > 2) {
+			problems.push({
+				code: "floor-apron",
+				parts: floorParts.map(part => part.tag),
+				message: `floor extends ${apron.toFixed(1)} m beyond the walls; trim it to a 1–2 m margin`,
+			});
+		}
+	}
+
 	return problems;
 }
 
@@ -2826,40 +3418,447 @@ function partKind(part: Scene3DPart): string {
 	return "other";
 }
 
+type NavAnchor = {
+	tag: string;
+	label: string;
+	x: number;
+	z: number;
+	y: number;
+	part: Scene3DPart;
+};
+
+const NAV_ANCHOR_WORDS = [
+	"spawn",
+	"mid",
+	"catwalk",
+	"courtyard",
+	"path",
+	"door",
+	"opening",
+	"exit",
+	"entrance",
+] as const;
+
+function isFloorPart(part: Scene3DPart): boolean {
+	const text = `${part.label ?? ""} ${part.tag}`.toLowerCase();
+	return /(^|[^a-z])floor([^a-z]|$)/.test(text) || /ground/.test(text);
+}
+
+function navAnchorOf(part: Scene3DPart): NavAnchor | undefined {
+	const source = (part.label ?? part.tag).toLowerCase();
+	const label = NAV_ANCHOR_WORDS.find(word => source.includes(word));
+	if (label === undefined) return undefined;
+	// A room volume anchors at its floor; a platform/pad anchors at its top.
+	const y = part.h <= 1 ? part.y + part.h : part.y + 0.1;
+	return { tag: part.tag, label, x: part.x, z: part.z, y, part };
+}
+
+/**
+ * Grooming pass: grid the labelled floor, mark walls/cover as obstacles, BFS from
+ * the labelled zones, and report anchors that landed in another component. This
+ * catches a doorway that was never carved or a catwalk with no way down.
+ */
+function groomScene(
+	state: SceneState,
+	fromQuery?: string,
+	toQuery?: string,
+	radiusParam?: number,
+	cellParam?: number,
+): string | undefined {
+	const parts = state.parts;
+	const floorParts = parts.filter(isFloorPart);
+	if (floorParts.length === 0) return undefined;
+	const anchors = parts.map(navAnchorOf).filter((anchor): anchor is NavAnchor => anchor !== undefined);
+	if (anchors.length === 0) return undefined;
+
+	const floorBox = unionBounds(floorParts);
+	const radius = Math.min(3, Math.max(0.05, radiusParam ?? 0.3));
+	let cell = Math.min(1, Math.max(0.1, cellParam ?? 0.25));
+	const spanX = Math.max(0.1, floorBox.x1 - floorBox.x0);
+	const spanZ = Math.max(0.1, floorBox.z1 - floorBox.z0);
+	while ((spanX / cell) * (spanZ / cell) > 300_000) cell *= 1.25;
+	const cols = Math.max(1, Math.ceil(spanX / cell));
+	const rows = Math.max(1, Math.ceil(spanZ / cell));
+	const count = cols * rows;
+	const x0 = floorBox.x0;
+	const z0 = floorBox.z0;
+
+	const cellX = (index: number): number => x0 + ((index % cols) + 0.5) * cell;
+	const cellZ = (index: number): number => z0 + (Math.floor(index / cols) + 0.5) * cell;
+	const indexAt = (x: number, z: number): number => {
+		const col = Math.floor((x - x0) / cell);
+		const row = Math.floor((z - z0) / cell);
+		if (col < 0 || col >= cols || row < 0 || row >= rows) return -1;
+		return row * cols + col;
+	};
+
+	// Obstacles are anything above a step that is not a floor, ramp or stair.
+	const obstacleParts = parts.filter(part => {
+		if (isFloorPart(part)) return false;
+		if (part.h <= 0.5 && part.y <= 0.6) return false;
+		const text = `${part.label ?? ""} ${part.tag}`.toLowerCase();
+		if (/ramp|stair|step|opening/.test(text)) return false;
+		return part.y < 1.8 && part.y + part.h > 0.25;
+	});
+	const blocked = new Uint8Array(count);
+	for (const part of obstacleParts) {
+		const box = boxOf(part);
+		const cx0 = Math.max(0, Math.floor((box.x0 - radius - x0) / cell));
+		const cx1 = Math.min(cols - 1, Math.floor((box.x1 + radius - x0) / cell));
+		const cz0 = Math.max(0, Math.floor((box.z0 - radius - z0) / cell));
+		const cz1 = Math.min(rows - 1, Math.floor((box.z1 + radius - z0) / cell));
+		for (let row = cz0; row <= cz1; row++) {
+			for (let col = cx0; col <= cx1; col++) blocked[row * cols + col] = 1;
+		}
+	}
+
+	const floorMasks = floorParts.map(boxOf);
+	const walk = new Uint8Array(count);
+	let walkable = 0;
+	for (let row = 0; row < rows; row++) {
+		const z = cellZ(row * cols);
+		for (let col = 0; col < cols; col++) {
+			const index = row * cols + col;
+			if (blocked[index] === 1) continue;
+			const x = cellX(index);
+			if (!floorMasks.some(box => x >= box.x0 && x <= box.x1 && z >= box.z0 && z <= box.z1)) continue;
+			walk[index] = 1;
+			walkable += 1;
+		}
+	}
+	if (walkable === 0) return "groom: no walkable floor cells; the floor is covered or missing";
+
+	const component = new Int32Array(count).fill(-1);
+	const queue = new Int32Array(count);
+	let components = 0;
+	for (let start = 0; start < count; start++) {
+		if (walk[start] !== 1 || component[start] >= 0) continue;
+		let head = 0;
+		let tail = 0;
+		queue[tail++] = start;
+		component[start] = components;
+		while (head < tail) {
+			const index = queue[head++]!;
+			const col = index % cols;
+			const row = Math.floor(index / cols);
+			if (col > 0) {
+				const next = index - 1;
+				if (walk[next] === 1 && component[next] < 0) {
+					component[next] = components;
+					queue[tail++] = next;
+				}
+			}
+			if (col + 1 < cols) {
+				const next = index + 1;
+				if (walk[next] === 1 && component[next] < 0) {
+					component[next] = components;
+					queue[tail++] = next;
+				}
+			}
+			if (row > 0) {
+				const next = index - cols;
+				if (walk[next] === 1 && component[next] < 0) {
+					component[next] = components;
+					queue[tail++] = next;
+				}
+			}
+			if (row + 1 < rows) {
+				const next = index + cols;
+				if (walk[next] === 1 && component[next] < 0) {
+					component[next] = components;
+					queue[tail++] = next;
+				}
+			}
+		}
+		components += 1;
+	}
+
+	const nearestWalkable = (anchor: NavAnchor): number => {
+		const start = indexAt(anchor.x, anchor.z);
+		if (start >= 0 && walk[start] === 1) return start;
+		const reach = Math.ceil(3 / cell);
+		const col = Math.floor((anchor.x - x0) / cell);
+		const row = Math.floor((anchor.z - z0) / cell);
+		for (let ring = 1; ring <= reach; ring++) {
+			for (let dz = -ring; dz <= ring; dz++) {
+				for (let dx = -ring; dx <= ring; dx++) {
+					if (Math.abs(dx) !== ring && Math.abs(dz) !== ring) continue;
+					const c = col + dx;
+					const r = row + dz;
+					if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
+					const index = r * cols + c;
+					if (walk[index] === 1) return index;
+				}
+			}
+		}
+		return -1;
+	};
+
+	const rawObstacleAt = (x: number, z: number): Scene3DPart | undefined =>
+		obstacleParts.find(part => {
+			const box = boxOf(part);
+			return x >= box.x0 && x <= box.x1 && z >= box.z0 && z <= box.z1;
+		});
+
+	const anchorCells = anchors.map(anchor => ({ anchor, cell: nearestWalkable(anchor) }));
+	const ground = anchorCells.filter(entry => entry.anchor.y <= 1.2);
+	const elevated = anchorCells.filter(entry => entry.anchor.y > 1.2);
+
+	let mainComponent = -1;
+	const spawnEntry = ground.find(entry => entry.anchor.label === "spawn" && entry.cell >= 0);
+	if (spawnEntry) mainComponent = component[spawnEntry.cell]!;
+	if (mainComponent < 0) {
+		const counts = new Map<number, number>();
+		for (let index = 0; index < count; index++) {
+			if (component[index] >= 0) counts.set(component[index]!, (counts.get(component[index]!) ?? 0) + 1);
+		}
+		mainComponent = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1;
+	}
+
+	const nearestCellInMain = (x: number, z: number): number => {
+		let best = -1;
+		let bestDistance = Infinity;
+		for (let index = 0; index < count; index++) {
+			if (component[index] !== mainComponent) continue;
+			const dx = cellX(index) - x;
+			const dz = cellZ(index) - z;
+			const distance = dx * dx + dz * dz;
+			if (distance < bestDistance) {
+				bestDistance = distance;
+				best = index;
+			}
+		}
+		return best;
+	};
+
+	const obstructionBetween = (from: NavAnchor, cellIndex: number): string => {
+		const targetX = cellX(cellIndex);
+		const targetZ = cellZ(cellIndex);
+		for (let step = 1; step <= 30; step++) {
+			const t = step / 30;
+			const x = from.x + (targetX - from.x) * t;
+			const z = from.z + (targetZ - from.z) * t;
+			const obstacle = rawObstacleAt(x, z);
+			if (obstacle) return `${obstacle.tag} at (${x.toFixed(1)}, ${z.toFixed(1)})`;
+		}
+		return `a floor gap near (${targetX.toFixed(1)}, ${targetZ.toFixed(1)})`;
+	};
+
+	const groundBlocked: string[] = [];
+	for (const entry of ground) {
+		if (entry.cell < 0) {
+			const obstacle = rawObstacleAt(entry.anchor.x, entry.anchor.z);
+			groundBlocked.push(
+				`${entry.anchor.tag} [${entry.anchor.label}] has no walkable floor` +
+					(obstacle ? ` — ${obstacle.tag} covers it` : ""),
+			);
+			continue;
+		}
+		const componentId = component[entry.cell]!;
+		if (componentId === mainComponent) continue;
+		const nearest = nearestCellInMain(entry.anchor.x, entry.anchor.z);
+		const obstacle = nearest >= 0 ? obstructionBetween(entry.anchor, nearest) : "the main component";
+		groundBlocked.push(
+			`${entry.anchor.tag} [${entry.anchor.label}] is in another component — ${obstacle}; carve a 1.0–1.6 m opening or remove the blocker`,
+		);
+	}
+
+	const verticalBlocked: string[] = [];
+	for (const entry of elevated) {
+		const access = parts.some(part => {
+			const text = `${part.label ?? ""} ${part.tag}`.toLowerCase();
+			if (!/ramp|stair|step/.test(text)) return false;
+			const box = boxOf(part);
+			const anchor = entry.anchor;
+			return (
+				box.x0 <= anchor.x &&
+				box.x1 >= anchor.x &&
+				box.z0 <= anchor.z &&
+				box.z1 >= anchor.z &&
+				part.y <= 1.5 &&
+				part.y + part.h >= anchor.y - 0.8
+			);
+		});
+		if (!access) {
+			verticalBlocked.push(
+				`${entry.anchor.tag} [${entry.anchor.label}] at y=${entry.anchor.y.toFixed(1)} has no ramp/stair to the ground`,
+			);
+		}
+	}
+
+	const findAnchor = (query: string): NavAnchor | undefined => {
+		const wanted = query.trim().toLowerCase();
+		if (wanted.length === 0) return undefined;
+		return (
+			anchors.find(anchor => anchor.tag.toLowerCase() === wanted || anchor.label === wanted) ??
+			anchors.find(anchor => anchor.tag.toLowerCase().includes(wanted) || anchor.label.includes(wanted))
+		);
+	};
+
+	if (fromQuery !== undefined && toQuery !== undefined) {
+		const from = findAnchor(fromQuery);
+		const to = findAnchor(toQuery);
+		if (from === undefined || to === undefined) {
+			return `groom: no anchor matches ${from === undefined ? `"${fromQuery}"` : `"${toQuery}"`}; label spawn/mid/catwalk/courtyard/path`;
+		}
+		if (from.y > 1.2 || to.y > 1.2) {
+			return `groom: ${from.tag} (y=${from.y.toFixed(1)}) → ${to.tag} (y=${to.y.toFixed(1)}) crosses an elevation; add a ramp/stair and a carved landing`;
+		}
+		const fromCell = nearestWalkable(from);
+		const toCell = nearestWalkable(to);
+		if (fromCell < 0 || toCell < 0) return `groom: ${fromCell < 0 ? from.tag : to.tag} is not on a walkable floor`;
+		if (component[fromCell] === component[toCell]) {
+			return `groom: ${from.tag} → ${to.tag} navigable (${walkable} walkable cells, ${components} component(s))`;
+		}
+		const obstruction = obstructionBetween(from, toCell);
+		return `groom: ${from.tag} → ${to.tag} BLOCKED — ${obstruction}; carve a 1.0–1.6 m opening`;
+	}
+
+	const lines = [
+		`groom: ${walkable} walkable cells · ${components} component(s) · ` +
+			`${ground.length} ground anchor(s)${elevated.length > 0 ? ` · ${elevated.length} elevated` : ""}`,
+	];
+	if (groundBlocked.length === 0) lines.push("  navigable: all ground anchors are in one component");
+	else lines.push(...groundBlocked.map(message => `  blocked: ${message}`));
+	if (verticalBlocked.length > 0) lines.push(...verticalBlocked.map(message => `  vertical: ${message}`));
+	return lines.join("\n");
+}
+
+/** Human-readable category for a generated tag; explicit `label` always wins. */
+function labelForTag(tag: string): string | undefined {
+	// A placed figure group prefixes every part (`crowd_a_figure_head`), so the
+	// category is found wherever `figure_` starts, not only at position 0. The last
+	// marker wins: a group tag may itself contain "figure".
+	const figureAt = tag.lastIndexOf("figure_");
+	if (figureAt >= 0) {
+		const figureTag = tag.slice(figureAt);
+		if (figureTag.startsWith("figure_finger")) return "finger";
+		if (figureTag.startsWith("figure_thumb")) return "thumb";
+		if (figureTag.startsWith("figure_palm")) return "palm";
+		if (figureTag.startsWith("figure_thenar")) return "thenar";
+		if (figureTag.startsWith("figure_hypothenar")) return "hypothenar";
+		if (figureTag.startsWith("figure_foot")) return "foot";
+		if (figureTag.startsWith("figure_shin")) return "shin";
+		if (figureTag.startsWith("figure_knee")) return "knee";
+		if (figureTag.startsWith("figure_thigh")) return "thigh";
+		if (figureTag.startsWith("figure_pelvis")) return "pelvis";
+		if (figureTag.startsWith("figure_chest")) return "chest";
+		if (figureTag.startsWith("figure_shoulders")) return "shoulders";
+		if (figureTag.startsWith("figure_shoulder_")) return "shoulder";
+		if (figureTag.startsWith("figure_upperarm")) return "upper arm";
+		if (figureTag.startsWith("figure_forearm")) return "forearm";
+		if (figureTag.startsWith("figure_neck")) return "neck";
+		if (figureTag.startsWith("figure_head")) return "head";
+		if (figureTag.startsWith("figure_eye")) return "eye";
+		if (figureTag.startsWith("figure_nose")) return "nose";
+		if (figureTag.startsWith("figure_ear")) return "ear";
+		return "figure";
+	}
+	if (/^b_|_b_/.test(tag)) {
+		if (tag.includes("door") || tag === "b_entry") return "door";
+		if (tag.includes("stair")) return "stair";
+		if (tag.includes("slab")) return "floor slab";
+		if (tag.includes("wall")) return "wall";
+		if (tag.includes("part_x") || tag.includes("part_z") || tag.includes("partition")) return "partition";
+		if (tag.includes("roof") || tag.includes("gable") || tag.includes("ridge")) return "roof";
+		if (tag.includes("parapet")) return "parapet";
+		if (tag.includes("spire")) return "spire";
+		if (tag.includes("base")) return "foundation";
+		if (tag.includes("tier")) return "tier";
+		if (tag.includes("win") || tag.includes("window")) return "window";
+		if (tag.includes("frame")) return "frame";
+		if (tag.includes("foundation")) return "foundation";
+		return "building part";
+	}
+	if (tag.startsWith("door")) return "door";
+	if (tag.startsWith("finger")) return "finger";
+	if (tag.startsWith("palm")) return "palm";
+	if (tag.startsWith("thumb")) return "thumb";
+	if (tag.startsWith("frame")) return "frame";
+	if (tag.startsWith("wall")) return "wall";
+	if (tag.startsWith("roof")) return "roof";
+	if (tag.startsWith("stair")) return "stair";
+	if (tag.startsWith("partition")) return "partition";
+	if (tag.startsWith("floor") || tag.startsWith("slab")) return "floor slab";
+	if (tag.includes("_cut")) return "opening";
+	if (tag.includes("ornament")) return "ornament";
+	if (/^tier\d+$/.test(tag) || tag.endsWith("_tier")) return "tier";
+	if (tag === "base_skirt" || tag.startsWith("base_")) return "base";
+	if (tag.startsWith("crown")) return "crown";
+	if (tag.startsWith("cornice")) return "cornice";
+	if (tag.startsWith("mast")) return "mast";
+	if (tag.startsWith("window")) return "window";
+	if (tag.includes("_street_")) return "street";
+	if (tag.endsWith("_park")) return "park";
+	if (/_block_\d+_\d+$/.test(tag)) return "block";
+	if (/_lot_/.test(tag)) return "building";
+	if (tag.endsWith("_lamp")) return "lamp";
+	if (/_tree$|_tree_/.test(tag)) return "tree";
+	if (/_bench_/.test(tag)) return "bench";
+	if (/_path_/.test(tag)) return "path";
+	return undefined;
+}
+
+/** Give every generated part a category, leaving an explicit `label` untouched. */
+function applyLabels(state: SceneState): void {
+	state.parts = state.parts.map(part => {
+		if (part.label !== undefined) return part;
+		const label = labelForTag(part.tag);
+		return label === undefined ? part : { ...part, label };
+	});
+}
+
 /**
  * Compact scene state: counts, bounds and the last emit. A full listing is
  * thousands of lines and ends up as the largest block in the next summary, so
  * the default answers "what is in here?" without spending the context. A tag
  * prefix asks for the matching parts.
  */
-function summarise(state: SceneState, filter: string | undefined): string {
+function summarise(state: SceneState, filter: string | undefined, labelFilter?: string): string {
+	applyLabels(state);
 	if (state.parts.length === 0) {
 		return "scene3d: the scratchpad is empty" + (state.lastEmit ? `; last emit ${state.lastEmit.path}` : "");
 	}
 	const prefix = filter?.trim();
-	if (prefix !== undefined && prefix.length > 0) {
-		const matches = state.parts.filter(part => part.tag.startsWith(prefix));
-		if (matches.length === 0) return `scene3d: no part tag starts with "${prefix}"`;
+	const label = labelFilter?.trim().toLowerCase();
+	if ((prefix !== undefined && prefix.length > 0) || (label !== undefined && label.length > 0)) {
+		const matches = state.parts.filter(
+			part =>
+				(prefix === undefined || prefix.length === 0 || part.tag.startsWith(prefix)) &&
+				(label === undefined ||
+					label.length === 0 ||
+					part.label?.toLowerCase().includes(label) ||
+					((label === "window" || label === "frame") && part.detail !== undefined)),
+		);
+		const what = [prefix ? `tag starts with "${prefix}"` : undefined, label ? `label "${label}"` : undefined]
+			.filter(Boolean)
+			.join(" and ");
+		if (matches.length === 0) return `scene3d: no part has ${what}`;
 		const lines = matches.slice(0, 40).map(part => {
 			const detail = part.detail ? `  windows ${part.detail.rows}x${part.detail.cols}` : "";
+			const named = part.label ? `  [${part.label}]` : "";
 			return (
-				`${part.tag}  ${part.shape}  x=${part.x.toFixed(1)} y=${part.y.toFixed(1)} z=${part.z.toFixed(1)}` +
-				`  w=${part.w.toFixed(1)} h=${part.h.toFixed(1)} d=${part.d.toFixed(1)}  ${part.material}${detail}`
+				`${part.tag}${named}  ${part.shape}  x=${fmtDim(part.x)} y=${fmtDim(part.y)} z=${fmtDim(part.z)}` +
+				`  w=${fmtDim(part.w)} h=${fmtDim(part.h)} d=${fmtDim(part.d)}  ${part.material}${detail}`
 			);
 		});
 		if (matches.length > lines.length) lines.push(`… ${matches.length - lines.length} more`);
-		return [`scene3d: ${matches.length} part(s) under "${prefix}"`, ...lines].join("\n");
+		return [`scene3d: ${matches.length} part(s) with ${what}`, ...lines].join("\n");
 	}
 	const counts = new Map<string, number>();
+	const labelCounts = new Map<string, number>();
 	let minX = Infinity,
 		maxX = -Infinity,
 		minY = Infinity,
 		maxY = -Infinity,
 		minZ = Infinity,
 		maxZ = -Infinity;
+	let windowGrids = 0;
 	for (const part of state.parts) {
 		const kind = partKind(part);
 		counts.set(kind, (counts.get(kind) ?? 0) + 1);
+		if (part.label !== undefined) labelCounts.set(part.label, (labelCounts.get(part.label) ?? 0) + 1);
+		if (part.detail !== undefined && part.label?.toLowerCase() !== "window") windowGrids += 1;
 		minX = Math.min(minX, part.x - part.w / 2);
 		maxX = Math.max(maxX, part.x + part.w / 2);
 		minY = Math.min(minY, part.y);
@@ -2867,13 +3866,22 @@ function summarise(state: SceneState, filter: string | undefined): string {
 		minZ = Math.min(minZ, part.z - part.d / 2);
 		maxZ = Math.max(maxZ, part.z + part.d / 2);
 	}
+	if (windowGrids > 0) {
+		labelCounts.set("window", (labelCounts.get("window") ?? 0) + windowGrids);
+		labelCounts.set("frame", (labelCounts.get("frame") ?? 0) + windowGrids);
+	}
 	const kinds = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([kind, count]) => `${kind} ${count}`);
+	const labels = [...labelCounts.entries()]
+		.sort((a, b) => b[1] - a[1])
+		.slice(0, 12)
+		.map(([name, count]) => `${name} ${count}`);
 	return [
 		`scene3d: ${state.parts.length} parts · ${(maxY - minY).toFixed(1)} tall · ` +
 			`x ${minX.toFixed(0)}..${maxX.toFixed(0)} y ${minY.toFixed(1)}..${maxY.toFixed(1)} z ${minZ.toFixed(0)}..${maxZ.toFixed(0)}`,
 		`  ${kinds.join(", ")}`,
+		...(labels.length > 0 ? [`  labels: ${labels.join(", ")}`] : []),
 		state.lastEmit ? `  last emit: ${state.lastEmit.path} (${state.lastEmit.parts} parts)` : "  not emitted yet",
-		'  view with tag="<prefix>" lists matching parts',
+		'  view with tag="<prefix>" or label="finger" lists matching parts',
 	].join("\n");
 }
 
@@ -2908,12 +3916,36 @@ function html(state: SceneState): string {
 		},
 		{ x0: 0, x1: 1, y0: 0, y1: 1, z0: 0, z1: 1 },
 	);
+	// A cutaway building's eye preset should sit inside the floor, not on the
+	// intact outer wall. Pick the largest floor and look across it.
+	const floorParts = state.parts.filter(isFloorPart);
+	let insideEye: [number, number, number] | null = null;
+	let insideTarget: [number, number, number] | null = null;
+	if (state.interior === true && floorParts.length > 0) {
+		const floor = [...floorParts].sort((a, b) => b.w * b.d - a.w * a.d)[0]!;
+		const fb = boxOf(floor);
+		const cx = (fb.x0 + fb.x1) / 2;
+		const cz = (fb.z0 + fb.z1) / 2;
+		const eyeY = fb.y1 + 1.6;
+		insideEye = [cx, eyeY, fb.z1 + Math.max(1.5, (fb.z1 - fb.z0) * 0.35)];
+		insideTarget = [cx, eyeY - 0.2, cz];
+	}
 	const spanY = bounds.y1 - bounds.y0;
 	const spanXZ = Math.max(bounds.x1 - bounds.x0, bounds.z1 - bounds.z0);
 	const portrait = spanY > 1.45 * spanXZ;
 	const vw = portrait ? 720 : 960;
 	const vh = portrait ? 960 : 600;
 	const geometry: string[] = [];
+	const labels: { text: string; x: number; y: number; z: number }[] = [];
+	// A label overlay is an index, not a billboard: a few per category stay
+	// readable where 36 "window" badges would bury the building.
+	const labelBudget = new Map<string, number>();
+	const addLabel = (text: string, x: number, y: number, z: number): void => {
+		const used = labelBudget.get(text) ?? 0;
+		if (used >= 4) return;
+		labelBudget.set(text, used + 1);
+		labels.push({ text, x, y, z });
+	};
 	// window grids are thousands of identical boxes: one instanced draw per tone
 	// instead of one mesh per pane, which is what makes a detailed city renderable
 	const windows = { lit: [] as number[][], dark: [] as number[][] };
@@ -2940,6 +3972,11 @@ function html(state: SceneState): string {
 		const h = part.h;
 		const d = part.d;
 		const girthScale = d / w;
+		if (part.label !== undefined) addLabel(part.label, part.x, part.y + part.h / 2, part.z);
+		if (part.detail !== undefined) {
+			addLabel("window", part.x, part.y + part.h * 0.35, part.z);
+			addLabel("frame", part.x, part.y + part.h * 0.65, part.z);
+		}
 		// a tier that asks for a recess is drawn as the core behind the facade; the
 		// facade itself comes back as a frame around every opening, so a window is a
 		// hole in the wall rather than a box stuck on it
@@ -2947,30 +3984,74 @@ function html(state: SceneState): string {
 			part.detail?.recess !== undefined && part.shape === "box" && !part.rot
 				? Math.min(part.detail.recess, Math.min(w, d) * 0.3)
 				: 0;
+		// Rotation was only wired through box parts; a rotated capsule (a thumb) or
+		// cylinder silently rendered upright. One helper keeps every shape honest.
+		const rotationArg = (part: Scene3DPart, baseY = 0): string => {
+			const rx = ((part.rot?.[0] ?? 0) * Math.PI) / 180;
+			const ry = ((part.rot?.[1] ?? 0) * Math.PI) / 180 + baseY;
+			const rz = ((part.rot?.[2] ?? 0) * Math.PI) / 180;
+			if (rx === 0 && ry === 0 && rz === 0) return "null";
+			return `[${rx.toFixed(4)},${ry.toFixed(4)},${rz.toFixed(4)}]`;
+		};
 		switch (part.shape) {
 			case "cylinder": {
 				const r = w / 2;
 				geometry.push(
-					`add(new THREE.CylinderGeometry(${r.toFixed(3)},${r.toFixed(3)},${h.toFixed(3)},24),${material},${cx},${cy},${cz},null,null);`,
+					`add(new THREE.CylinderGeometry(${r.toFixed(3)},${r.toFixed(3)},${h.toFixed(3)},24),${material},${cx},${cy},${cz},null,${rotationArg(part)});`,
+				);
+				break;
+			}
+			case "torus": {
+				const tube = h;
+				const radius = Math.max((w - tube) / 2, 0.005);
+				geometry.push(
+					`add(new THREE.TorusGeometry(${radius.toFixed(3)},${(tube / 2).toFixed(3)},16,32),${material},${cx},${cy},${cz},[1,1,${(d / h).toFixed(3)}],${rotationArg(part)});`,
+				);
+				break;
+			}
+			case "icosahedron":
+				geometry.push(
+					`add(new THREE.IcosahedronGeometry(${(w / 2).toFixed(3)},1),${material},${cx},${cy},${cz},[1,${(h / w).toFixed(3)},${(d / w).toFixed(3)}],${rotationArg(part)});`,
+				);
+				break;
+			case "sign": {
+				const text = JSON.stringify(part.text ?? "").replace(/</g, "\\u003c");
+				const background = JSON.stringify(part.background ?? "#111111");
+				const textColor = JSON.stringify(part.textColor ?? part.color ?? "#ffffff");
+				const rot = rotationArg(part);
+				geometry.push(
+					`(function(){const c=document.createElement('canvas');c.width=512;c.height=Math.max(64,Math.round(512*${h.toFixed(3)}/${w.toFixed(3)}));const x=c.getContext('2d');x.fillStyle=${background};x.fillRect(0,0,c.width,c.height);x.fillStyle=${textColor};x.font='bold '+Math.round(c.height*0.55)+'px sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillText(${text},c.width/2,c.height/2,c.width*0.9);` +
+						`const t=new THREE.CanvasTexture(c);t.anisotropy=4;const sign=new THREE.Mesh(new THREE.PlaneGeometry(${w.toFixed(3)},${h.toFixed(3)}),new THREE.MeshBasicMaterial({map:t,side:THREE.DoubleSide}));` +
+						`const back=new THREE.Mesh(new THREE.BoxGeometry(${w.toFixed(3)},${h.toFixed(3)},${d.toFixed(3)}),${material});back.position.set(${cx},${cy},${cz});` +
+						`sign.position.set(${cx},${cy},${(part.z + d / 2 + 0.001).toFixed(3)});` +
+						(rot === "null" ? "" : `sign.rotation.set(...${rot});back.rotation.set(...${rot});`) +
+						`scene.add(sign);scene.add(back);boxes.push(back);})();`,
 				);
 				break;
 			}
 			case "sphere":
 				geometry.push(
-					`add(new THREE.SphereGeometry(0.5,24,16),${material},${cx},${cy},${cz},[${w.toFixed(3)},${h.toFixed(3)},${d.toFixed(3)}],null);`,
+					`add(new THREE.SphereGeometry(0.5,24,16),${material},${cx},${cy},${cz},[${w.toFixed(3)},${h.toFixed(3)},${d.toFixed(3)}],${rotationArg(part)});`,
 				);
 				break;
 			case "capsule": {
-				const r = w / 2;
-				const body = Math.max(h - w, 0.01);
+				// CapsuleGeometry is a cylinder of `body` capped by two hemispheres of
+				// `r`, so its height is body + 2r. When h < w a full-width cap pair
+				// overshoots the declared height (a distal phalanx came out longer than
+				// its bone); shrink the caps to h/2 and stretch the cross-section back
+				// out to w x d instead. For h >= w this is exactly the old geometry.
+				const r = Math.min(w, h) / 2;
+				const body = Math.max(h - 2 * r, 0);
+				const sx = w / (2 * r);
+				const sz = d / (2 * r);
 				geometry.push(
-					`add(new THREE.CapsuleGeometry(${r.toFixed(3)},${body.toFixed(3)},8,16),${material},${cx},${cy},${cz},[1,1,${girthScale.toFixed(3)}],null);`,
+					`add(new THREE.CapsuleGeometry(${r.toFixed(3)},${body.toFixed(3)},8,16),${material},${cx},${cy},${cz},[${sx.toFixed(3)},1,${sz.toFixed(3)}],${rotationArg(part)});`,
 				);
 				break;
 			}
 			case "cone":
 				geometry.push(
-					`add(new THREE.ConeGeometry(${(w / 2).toFixed(3)},${h.toFixed(3)},24),${material},${cx},${cy},${cz},[1,1,${girthScale.toFixed(3)}],null);`,
+					`add(new THREE.ConeGeometry(${(w / 2).toFixed(3)},${h.toFixed(3)},24),${material},${cx},${cy},${cz},[1,1,${girthScale.toFixed(3)}],${rotationArg(part)});`,
 				);
 				break;
 			case "frustum": {
@@ -2980,7 +4061,7 @@ function html(state: SceneState): string {
 				const bottom = radius(w / 2);
 				const top = radius((part.topWidth ?? w) / 2);
 				geometry.push(
-					`add(new THREE.CylinderGeometry(${top.toFixed(3)},${bottom.toFixed(3)},${h.toFixed(3)},${sides}),${material},${cx},${cy},${cz},[1,1,${girthScale.toFixed(3)}],[0,${(Math.PI / sides).toFixed(4)},0]);`,
+					`add(new THREE.CylinderGeometry(${top.toFixed(3)},${bottom.toFixed(3)},${h.toFixed(3)},${sides}),${material},${cx},${cy},${cz},[1,1,${girthScale.toFixed(3)}],${rotationArg(part, Math.PI / sides)});`,
 				);
 				break;
 			}
@@ -3037,7 +4118,7 @@ function html(state: SceneState): string {
 			}
 			default:
 				geometry.push(
-					`add(new THREE.BoxGeometry(${(w - recess * 2).toFixed(3)},${h.toFixed(3)},${(d - recess * 2).toFixed(3)}),${material},${cx},${cy},${cz},null,${part.rot ? `[${part.rot.map(v => ((v * Math.PI) / 180).toFixed(4)).join(",")}]` : "null"});`,
+					`add(new THREE.BoxGeometry(${(w - recess * 2).toFixed(3)},${h.toFixed(3)},${(d - recess * 2).toFixed(3)}),${material},${cx},${cy},${cz},null,${rotationArg(part)});`,
 				);
 		}
 		if (!part.detail) continue;
@@ -3152,7 +4233,7 @@ function html(state: SceneState): string {
 	}
 
 	return `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:#0a0e17}canvas{display:block}#scene3d-hint{position:fixed;left:14px;bottom:12px;z-index:2;font:12px/1.6 ui-monospace,monospace;color:#93a7c1;background:#0b1220d9;border:1px solid #1e2b3d;border-radius:8px;padding:6px 10px;pointer-events:none;user-select:none}body.capture #scene3d-hint{display:none}</style></head>
+<html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:#0a0e17}canvas{display:block}#scene3d-labels{position:fixed;inset:0;pointer-events:none;z-index:3;display:none}#scene3d-labels span{position:absolute;transform:translate(-50%,-50%);font:10px/1.2 ui-monospace,monospace;color:#dff2ff;background:#0b1220d9;border:1px solid #2a3a4d;border-radius:4px;padding:1px 4px;white-space:nowrap}body.capture #scene3d-labels{display:none!important}#scene3d-hint{position:fixed;left:14px;bottom:12px;z-index:2;font:12px/1.6 ui-monospace,monospace;color:#93a7c1;background:#0b1220d9;border:1px solid #1e2b3d;border-radius:8px;padding:6px 10px;pointer-events:none;user-select:none}body.capture #scene3d-hint{display:none}</style></head>
 <body>
 <script>
 // three.js is loaded defensively: a local copy first (works offline), then three CDNs.
@@ -3234,6 +4315,7 @@ ${geometry.join("\n")}
 // for its glazing instead of one per pane
 const litWindows = ${JSON.stringify(windows.lit)};
 const darkWindows = ${JSON.stringify(windows.dark)};
+const labelData = ${JSON.stringify(labels.slice(0, 400))};
 // facade frames: the wall that surrounds each opening, one mesh per material family
 const frameColors = ${JSON.stringify(frameColors)};
 const frameStone = ${JSON.stringify(frames.stone)};
@@ -3307,12 +4389,16 @@ camera.lookAt(target);
 // orbit with no external dependency: the page must stay a single self-contained file
 const orbit = new THREE.Spherical().setFromVector3(camera.position.clone().sub(target));
 const home = { theta: orbit.theta, phi: orbit.phi, radius: orbit.radius, targetY: target.y };
+const insideEye = ${insideEye === null ? "null" : JSON.stringify(insideEye).replace(/</g, "\\u003c")};
+const insideTarget = ${insideTarget === null ? "null" : JSON.stringify(insideTarget).replace(/</g, "\\u003c")};
 // Screenshot presets; the preview renderer calls this before each capture.
 globalThis.__scene3d_view = function (view) {
   // preview capture: no controls overlay, and never a pointer-locked camera
   document.body.classList.add("capture");
   if (document.pointerLockElement) document.exitPointerLock();
   mode = "orbit";
+  camera.fov = 34;
+  camera.updateProjectionMatrix();
   orbit.theta = home.theta;
   orbit.phi = home.phi;
   orbit.radius = home.radius;
@@ -3320,13 +4406,24 @@ globalThis.__scene3d_view = function (view) {
   if (view === "aerial") {
     orbit.theta = home.theta + 0.6;
     orbit.phi = 0.62;
-    orbit.radius = Math.max(home.radius * 1.3, r * 1.8);
+    // Frame the whole subject: the old r*1.8 pushed a tall tower so far away
+    // the aerial was a speck. home.radius is already the fitted distance.
+    orbit.radius = home.radius;
     target.y = c.y;
   } else if (view === "eye") {
-    orbit.theta = home.theta + 0.35;
-    orbit.radius = Math.max(Math.max(s.x, s.z) * 1.15, 8);
-    orbit.phi = Math.PI / 2 - Math.asin(Math.min(0.25, 1.7 / orbit.radius));
-    target.y = bbox.min.y + Math.min(s.y * 0.25, 3);
+    if (insideEye && insideTarget) {
+      camera.fov = 55;
+      camera.updateProjectionMatrix();
+      target.set(insideTarget[0], insideTarget[1], insideTarget[2]);
+      orbit.setFromVector3(new THREE.Vector3(insideEye[0], insideEye[1], insideEye[2]).sub(target));
+    } else {
+      orbit.theta = home.theta + 0.35;
+      // A street-level camera placed by footprint alone ends up inside a tower.
+      // Stay on the fitted overview distance and lower the angle instead.
+      orbit.radius = home.radius;
+      orbit.phi = Math.min(1.5, home.phi + 0.12);
+      target.y = c.y;
+    }
   }
   camera.position.setFromSpherical(orbit).add(target);
   camera.lookAt(target);
@@ -3334,7 +4431,7 @@ globalThis.__scene3d_view = function (view) {
 // two cameras in one page: orbit to judge the whole model, walk to read the street
 const hint = document.createElement("div");
 hint.id = "scene3d-hint";
-hint.textContent = "drag orbit · wheel zoom · click walk (WASD · shift run · esc orbit)";
+hint.textContent = "drag orbit · wheel zoom · click walk (WASD · shift run · esc orbit) · L labels";
 document.body.appendChild(hint);
 
 let mode = "orbit";
@@ -3382,7 +4479,7 @@ document.addEventListener("pointerlockchange", () => {
     mode = "orbit";
     orbit.setFromVector3(camera.position.clone().sub(target));
     orbit.radius = Math.max(orbit.radius, 0.5);
-    hint.textContent = "drag orbit · wheel zoom · click walk (WASD · shift run · esc orbit)";
+    hint.textContent = "drag orbit · wheel zoom · click walk (WASD · shift run · esc orbit) · L labels";
   }
 });
 document.addEventListener("mousemove", e => {
@@ -3393,6 +4490,32 @@ document.addEventListener("mousemove", e => {
 window.addEventListener("keydown", e => { keys.add(e.key.toLowerCase()); });
 window.addEventListener("keyup", e => { keys.delete(e.key.toLowerCase()); });
 
+const labelLayer = document.createElement("div");
+labelLayer.id = "scene3d-labels";
+document.body.appendChild(labelLayer);
+const labelEntries = labelData.map(item => {
+  const el = document.createElement("span");
+  el.textContent = item.text;
+  labelLayer.appendChild(el);
+  return { el, pos: new THREE.Vector3(item.x, item.y, item.z) };
+});
+let labelsOn = false;
+const labelVec = new THREE.Vector3();
+function updateLabels() {
+  if (!labelsOn) return;
+  for (const entry of labelEntries) {
+    labelVec.copy(entry.pos).project(camera);
+    entry.el.style.display = labelVec.z < 1 ? "block" : "none";
+    entry.el.style.left = ((labelVec.x * 0.5 + 0.5) * innerWidth).toFixed(1) + "px";
+    entry.el.style.top = ((-labelVec.y * 0.5 + 0.5) * innerHeight).toFixed(1) + "px";
+  }
+}
+document.addEventListener("keydown", e => {
+  if (e.key.toLowerCase() !== "l" || e.repeat) return;
+  labelsOn = !labelsOn;
+  labelLayer.style.display = labelsOn ? "block" : "none";
+  if (labelsOn) updateLabels();
+});
 globalThis.__scene3d_started = true;
 const velocity = new THREE.Vector3();
 const forward = new THREE.Vector3();
@@ -3433,7 +4556,7 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 	readonly approval = "write" as const;
 	readonly label = "Scene3D";
 	readonly summary =
-		"Build a 3D scene (city, buildings, figures) as a Three.js page — deterministic layout, facades and windows, no external app";
+		"Build a 3D scene (city, buildings, figures) as a Three.js page — groom path-checks levels, cylinder for round shafts, frustum is tapered; deterministic layout and facades";
 	readonly description: string;
 	readonly parameters = scene3dSchema;
 	readonly concurrency = "exclusive";
@@ -3495,7 +4618,7 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 					text = addPart(state, params);
 					break;
 				case "view":
-					text = summarise(state, params.tag);
+					text = summarise(state, params.tag, params.label);
 					break;
 				case "validate": {
 					const problems = validateScene(state.parts);
@@ -3513,10 +4636,17 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 					].join("\n");
 					break;
 				}
+				case "groom": {
+					text =
+						groomScene(state, params.from, params.to, params.radius, params.cell) ??
+						"groom: no floor and navigation anchors; add a floor and label spawn/mid/catwalk/courtyard/path";
+					break;
+				}
 				case "reset":
 					state.parts = [];
 					state.limit = MAX_PARTS;
 					state.lastEmit = undefined;
+					state.interior = undefined;
 					text = "scene3d: scratchpad cleared";
 					break;
 				case "emit": {
@@ -3542,27 +4672,52 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 					}
 					const loose = unparentedParts(state.parts);
 					if (loose.length > 0) {
+						const hints = unparentedHints(state.parts);
 						throw new Error(
-							`${loose.length} part(s) are attached to nothing: ${loose.join(", ")}. ` +
-								`Give each one \`on: "<tag>"\` (attachment derives only the coordinates you omit), ` +
-								`or lower it to y <= ${GROUND_EPSILON} so it rests on the ground.`,
+							`${loose.length} part(s) are attached to nothing: ${loose.join(", ")}.\n` +
+								hints.join("\n") +
+								`\nGive each one \`on: "<tag>"\` (attachment derives only the coordinates you omit); ` +
+								`lower to y <= ${GROUND_EPSILON} only when it should sit on the renderer ground.`,
 						);
 					}
+					applyLabels(state);
+					const hasSpawn = state.parts.some(part => navAnchorOf(part)?.label === "spawn");
+					const groom = hasSpawn ? groomScene(state) : undefined;
+					if (hasSpawn && groom !== undefined && groom.includes("\n  blocked:")) {
+						throw new Error(`refusing to emit — groom found a blocked path:\n${groom}`);
+					}
 					const path = params.path?.trim() || "scene3d.html";
+					const previousParts = state.emits.get(path);
+					const previouslyExisted = await Bun.file(path).exists();
 					const source = html(state);
 					const syntaxError = checkScript(source);
 					if (syntaxError) {
 						throw new Error(`generated scene script does not parse: ${syntaxError}`);
 					}
 					await Bun.write(path, source);
+					state.emits.set(path, state.parts.length);
 					state.lastEmit = { path, parts: state.parts.length };
+					const overwriteNote =
+						previousParts !== undefined && previousParts !== state.parts.length
+							? `\nnote: ${path} previously held ${previousParts} parts; overwrote it with ${state.parts.length}. Reset between scenes and use a distinct path per scene.`
+							: previousParts === undefined && previouslyExisted
+								? `\nnote: overwrote an existing ${path}; use a distinct path per scene.`
+								: "";
 					text =
 						`scene3d: wrote ${state.parts.length} parts to ${path}` +
 						(problems.length > 0
 							? `\nvalidate: ${problems.length} warning(s)\n` +
-								problems.map(problem => `  ${problem.code}: ${problem.message}`).join("\n")
+								problems
+									.map(problem => {
+										const named = problem.parts.slice(0, 6).join(", ");
+										const more = problem.parts.length > 6 ? `, +${problem.parts.length - 6} more` : "";
+										return `  ${problem.code}${named ? ` [${named}${more}]` : ""}: ${problem.message}`;
+									})
+									.join("\n")
 							: "\nvalidate: no structural problems") +
-						(dropped.length > 0 ? `\ndropped ${dropped.length} duplicate part(s): ${dropped.join(", ")}` : "");
+						(dropped.length > 0 ? `\ndropped ${dropped.length} duplicate part(s): ${dropped.join(", ")}` : "") +
+						(groom === undefined ? "" : `\n${groom}`) +
+						overwriteNote;
 					const content: AgentToolResult<Scene3DDetails>["content"] = [{ type: "text", text }];
 					const previews: string[] = [];
 					if (params.preview === true) {
@@ -3588,7 +4743,7 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 							content[0] = { type: "text", text };
 						}
 					} else {
-						text += `\nnext: verify the render — call emit with preview=true to get eye-level and aerial screenshots`;
+						text += `\nnext: verify the render — call emit with preview=true to get three-quarter and aerial screenshots`;
 						content[0] = { type: "text", text };
 					}
 					return {
@@ -3597,6 +4752,7 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 					};
 				}
 			}
+			applyLabels(state);
 			if (state.parts.length > state.limit) throw new Error(`scene exceeds ${state.limit} parts`);
 			if (params.op === "building" || params.op === "figure" || params.op === "massing" || params.op === "city") {
 				text = `${text}\nnext: keep adding pieces, then call scene3d op="emit" — the scene is not written until emit returns a path`;

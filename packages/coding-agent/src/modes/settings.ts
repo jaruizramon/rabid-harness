@@ -1186,6 +1186,27 @@ export const cfgStartupChangelogMode = register({
 	},
 });
 
+/** Prompt history back-end: `"ram"` keeps prompts only in an in-memory ring buffer;
+ * `"disk"` writes to `history.db` (the default).  RAM mode avoids any on-disk I/O;
+ * exiting with RAM data prompts the user to save before the buffer is discarded. */
+export const cfgHistoryStorageMode = register({
+	id: "history.storageMode",
+	type: "enum",
+	values: ["ram", "disk"] as const,
+	default: "ram",
+	ui: {
+		tab: "interaction",
+		group: "History",
+		label: "History storage mode",
+		description:
+			'"ram" keeps prompts in a bounded in-memory ring buffer (no disk I/O); "disk" writes to history.db.',
+		options: [
+			{ label: "RAM (in-memory)", value: "ram", description: "Bounded ring buffer in RAM; no file written. Prompts survive only until restart or an explicit save." },
+			{ label: "Disk", value: "disk", description: "Write prompts to history.db on every submission (default)." },
+		],
+	},
+});
+
 export const cfgMagicKeywordsEnabled = register({
 	id: "magicKeywords.enabled",
 	type: "boolean",

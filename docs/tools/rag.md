@@ -15,9 +15,12 @@
 | ------------ | -------- | -------------------------------------------------------------------------------------------------------- |
 | `query`      | one of   | Topic keywords. Without it the tool lists every collection and its chunk count.                          |
 | `id`         | one of   | Open the full chunk with this id (ids come from a previous index call).                                  |
-| `collection` | no       | `ui`, `rust`, `blender`, `architecture`, `spatial`, `gamedev`, `qa`, or `auto` (default: all of them).   |
+| `collection` | no       | `ui`, `rust`, `blender`, `architecture`, `anatomy`, `spatial`, `gamedev`, `diagrams`, `qa`, or `auto` (default: all of them). |
+|              |          | `architecture` covers dimensions and the 3D facade/ornament part grammar (arches, cornices, balustrades, columns). |
+|              |          | `anatomy` covers figure proportions, clothed-reference recolouring (no garment solids, one hex per garment), and the five-mass hand. |
+|              |          | `diagrams` covers 2D graph/flow layout: chaining direction, layered ranks, edge routing, crossing minimisation and overlap QA. |
 | `source`     | no       | Narrow to one source, e.g. `rust-base`, `rust-crates`, `ui-base`, `blender-manual`, `gamedev`.           |
-| `kind`       | no       | `knowledge`, `doc`, `code` or `qa`.                                                                      |
+| `kind`       | no       | `knowledge`, `doc`, `code` or `qa`; omit on the first query (a layout/design question is `knowledge`, not code). |
 | `limit`      | no       | Index entries, 1–20 (default 10).                                                                        |
 
 ## Behaviour

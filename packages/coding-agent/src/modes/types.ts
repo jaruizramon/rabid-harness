@@ -465,9 +465,13 @@ export interface InteractiveModeContext {
 	handleClearCommand(): Promise<void>;
 	/** User-initiated `/new`: {@link handleClearCommand} plus the `plan.defaultOnStartup` default. */
 	handleNewCommand(): Promise<void>;
+	/** Persist the current session to disk (RAM MODE ON → STORED). */
+	handleSaveSessionCommand(): Promise<void>;
 	handleFreshCommand(): Promise<void>;
 	handleResetContextCommand(): Promise<void>;
 	handleDeleteCommand(): Promise<void>;
+	/** Hard-delete the session: file + artifacts + in-memory, then fresh session. */
+	handleDementCommand(): Promise<void>;
 	handleForkCommand(placement?: "pane" | "window"): Promise<void>;
 	handleBashCommand(command: string, excludeFromContext?: boolean): Promise<void>;
 	handlePythonCommand(code: string, excludeFromContext?: boolean): Promise<void>;

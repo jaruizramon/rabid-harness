@@ -136,6 +136,7 @@ import {
 import type { CompactMode } from "../session/compact-modes";
 import type { ForeignSessionSource } from "../session/foreign-session-store";
 import { HistoryStorage } from "../session/history-storage";
+import { InMemoryHistoryStorage } from "../session/history-storage-ram";
 import { syncTextPrediction, textPredictionBackend } from "../predict/client";
 import { setWordPredictionHost } from "@rabid/tui/prompt/word-completion";
 import { USER_INTERRUPT_LABEL } from "../session/messages";
@@ -361,6 +362,7 @@ import {
 	cfgDisplayShowTurnTime,
 	cfgDisplaySubagentLivePreview,
 	cfgGitEnabled,
+	cfgHistoryStorageMode,
 	cfgLoopConditionTimeoutMs,
 	cfgLoopMode,
 	cfgMagicKeywordsEnabled,
@@ -1201,6 +1203,8 @@ export class InteractiveMode implements InteractiveModeContext {
 	keybindings: KeybindingsManager;
 	agent: Agent;
 	historyStorage?: HistoryStorage;
+	/** Live RAM storage when `history.storageMode` is `"ram"` — used by the exit-save prompt. */
+	#ramHistoryStorage?: InMemoryHistoryStorage;
 
 	/** Canonical composer shared by cold prepaint and the session-aware runtime. */
 	readonly composer: Composer;
@@ -1400,6 +1404,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			isStreaming: session.isStreaming,
 			incompleteTasks: openTasks.length,
 			openTasks,
+			loopGuardTripped: session.loopGuardTripped,
 			now: Date.now(),
 		});
 		if (!decision.slap || !decision.text) return;
@@ -1687,13 +1692,15 @@ export class InteractiveMode implements InteractiveModeContext {
 	readonly #selectorController: SelectorController;
 	readonly #focusController: SessionFocusController;
 	get viewSession(): AgentSession {
-		return this.#focusController.target ?? this.session;
+		// Optional: a constructor that threw after binding editor callbacks leaves
+		// #focusController unset; shutdown renders must not crash on it.
+		return this.#focusController?.target ?? this.session;
 	}
 	get assistantImagesVisible(): boolean {
 		return cfgTerminalShowImages.get(this.settings);
 	}
 	get tableChartsVisible(): boolean {
-		return this.#focusController.target === undefined;
+		return this.#focusController?.target === undefined;
 	}
 	resolveAssistantMessageLinkHrefs(hrefs: readonly string[]): Promise<ReadonlyMap<string, string>> {
 		return resolveMarkdownLinkHrefs(hrefs, this.#linkResolveContext());
@@ -1714,7 +1721,7 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 	approvalOwnsComposer = false;
 	get focusedAgentId(): string | undefined {
-		return this.#focusController.focusedAgentId;
+		return this.#focusController?.focusedAgentId;
 	}
 	get sessionName(): string | undefined {
 		return this.session.sessionName;
@@ -1858,7 +1865,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.editor = this.composer.editor;
 		this.editor.magicKeywordsEnabled = () => cfgMagicKeywordsEnabled.get(this.settings);
 		this.editor.placeholder = () => this.#composerHint();
-		this.editor.prediction = () => this.#eventController.composerPrediction.text;
+		this.editor.prediction = () => this.#eventController?.composerPrediction.text ?? '';
 		this.editor.composerState = () => this.#composerNativeState();
 		this.editor.onToggleDictation = () => void this.#toggleComposerDictation();
 		this.editor.imageReferenceHyperlink = imageReferenceHyperlink;
@@ -1990,14 +1997,23 @@ export class InteractiveMode implements InteractiveModeContext {
 		process.stdout.on("resize", this.#resizeHandler);
 		setWordPredictionHost(textPredictionBackend);
 		try {
-			this.historyStorage = HistoryStorage.open();
-			this.editor.setHistoryStorage(this.historyStorage);
-			this.historyStorage.setSessionResolver(() => this.sessionManager.getSessionId());
-			// The prediction daemon learns from history.db; nudge it once each prompt is durable.
-			this.historyStorage.setAddListener(syncTextPrediction);
-			this.historyStorage.setErrorListener(() => {
-				this.showWarning("Prompt history could not be saved; this prompt may be unavailable after restart.");
-			});
+			const mode = cfgHistoryStorageMode.get(this.settings);
+			if (mode === "ram") {
+				const ram = new InMemoryHistoryStorage();
+				this.historyStorage = ram;
+				this.editor.setHistoryStorage(this.historyStorage);
+				this.historyStorage.setSessionResolver(() => this.sessionManager.getSessionId());
+				this.#ramHistoryStorage = ram;
+			} else {
+				this.historyStorage = HistoryStorage.open();
+				this.editor.setHistoryStorage(this.historyStorage);
+				this.historyStorage.setSessionResolver(() => this.sessionManager.getSessionId());
+				// The prediction daemon learns from history.db; nudge it once each prompt is durable.
+				this.historyStorage.setAddListener(syncTextPrediction);
+				this.historyStorage.setErrorListener(() => {
+					this.showWarning("Prompt history could not be saved; this prompt may be unavailable after restart.");
+				});
+			}
 		} catch (error) {
 			logger.warn("History storage unavailable", { error: String(error) });
 		}
@@ -7247,6 +7263,50 @@ export class InteractiveMode implements InteractiveModeContext {
 			return;
 		}
 		this.#beginClose();
+
+		// In RAM mode: if the buffer holds prompts, offer to save them to disk
+		// before the process exits and the ring buffer is discarded.
+		if (this.#ramHistoryStorage && !this.#ramHistoryStorage.isEmpty()) {
+			const choice = await this.showHookSelector(
+				"RAM history has unsaved prompts",
+				[
+					{ label: "Save", description: "Write buffered prompts to history.db and keep them after restart" },
+					{ label: "Skip", description: "Discard the RAM buffer on exit" },
+				],
+			);
+			if (choice === "Save") {
+				try {
+					const disk = HistoryStorage.open();
+					const rows = this.#ramHistoryStorage.exportRows();
+					for (const row of rows) {
+						await disk.add(row.prompt, row.cwd, row.sessionId);
+					}
+					this.showStatus(`Saved ${rows.length} prompt(s) from RAM history to disk.`);
+				} catch (error) {
+					this.showWarning(`Failed to save RAM history: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+		}
+
+		// Session RAM mode: offer to persist the session journal to disk.
+		if (!this.sessionManager.getSessionFile() && this.sessionManager.getEntries().length > 0) {
+			const choice = await this.showHookSelector(
+				"Session has unsaved chat",
+				[
+					{ label: "Save", description: "Write session history to disk (RAM MODE ON → STORED)" },
+					{ label: "Skip", description: "Discard session on exit" },
+				],
+			);
+			if (choice === "Save") {
+				try {
+					await this.sessionManager.ensureOnDisk();
+					await this.sessionManager.flush();
+					this.showStatus("Session saved to disk.");
+				} catch (error) {
+					this.showWarning(`Failed to save session: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+		}
 		const worktreePlan = await this.#planOwnedWorktreeExit();
 		try {
 			await this.#teardown();
@@ -7508,7 +7568,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		nextEditor.viewportRowsProvider = () => this.ui.terminal.rows;
 		nextEditor.magicKeywordsEnabled = () => cfgMagicKeywordsEnabled.get(this.settings);
 		nextEditor.placeholder = () => this.#composerHint();
-		nextEditor.prediction = () => this.#eventController.composerPrediction.text;
+		nextEditor.prediction = () => this.#eventController?.composerPrediction.text ?? '';
 		nextEditor.composerState = () => this.#composerNativeState();
 		nextEditor.onToggleDictation = () => void this.#toggleComposerDictation();
 		nextEditor.attachmentChips = previousEditor.attachmentChips;
@@ -8208,6 +8268,18 @@ export class InteractiveMode implements InteractiveModeContext {
 		await this.#applyPlanModeDefault();
 	}
 
+	/** Persist the current in-memory session to disk (RAM MODE ON → STORED). */
+	async handleSaveSessionCommand(): Promise<void> {
+		const sessionFile = this.sessionManager.getSessionFile();
+		if (sessionFile) {
+			// Already stored; flush in case there are unwritten entries.
+			await this.sessionManager.flush();
+			return;
+		}
+		await this.sessionManager.ensureOnDisk();
+		await this.sessionManager.flush();
+	}
+
 	handleFreshCommand(): Promise<void> {
 		return this.#commandController.handleFreshCommand();
 	}
@@ -8520,6 +8592,11 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	handleSessionDeleteCommand(): Promise<void> {
 		return this.#selectorController.handleSessionDeleteCommand();
+	}
+
+	/** Hard-delete the session: file + artifacts + in-memory, then fresh session. */
+	async handleDementCommand(): Promise<void> {
+		return this.#commandController.handleDementCommand();
 	}
 
 	showOAuthSelector(mode: "login" | "logout", providerId?: string): Promise<void> {

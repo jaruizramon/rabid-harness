@@ -6463,6 +6463,15 @@ export class AgentSession implements SettingsScope {
 	}
 
 	/**
+	 * Whether the loop guard stopped the last run for a repeated tool call and
+	 * is waiting for the user to say something new. Automated nudges stand down
+	 * while this is true; the next user prompt clears it.
+	 */
+	get loopGuardTripped(): boolean {
+		return this.#loopGuards.tripped;
+	}
+
+	/**
 	 * Wait until streaming, event persistence, and deferred recovery work are fully settled.
 	 * Call outside callbacks whose completion the session awaits to avoid waiting on yourself.
 	 */
@@ -7630,6 +7639,9 @@ export class AgentSession implements SettingsScope {
 		submittedAt: number,
 		outcome: PromptDispatchOutcome,
 	): Promise<boolean> {
+		// The user is taking over after a loop-guard stop: the next stuck state
+		// deserves a fresh corrective and a fresh loop budget.
+		this.#loopGuards.reset();
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		// Slash/custom-command handling below rewrites `text`; keep the original
 		// so a dropped prompt is handed back exactly as the user typed it.

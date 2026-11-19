@@ -3,6 +3,7 @@ import jevifyNotice from "../prompts/system/jevify-notice.md" with { type: "text
 import orchestrateNotice from "../prompts/system/orchestrate-notice.md" with { type: "text" };
 import ultrathinkNotice from "../prompts/system/ultrathink-notice.md" with { type: "text" };
 import workflowNotice from "../prompts/system/workflow-notice.md" with { type: "text" };
+import caibiNotice from "../prompts/system/caibi-notice.md" with { type: "text" };
 
 /**
  * Magic keywords: standalone lowercase prose words in a user prompt that
@@ -50,6 +51,9 @@ export const ULTRATHINK_NOTICE: string = ultrathinkNotice.trim();
 
 /** Hidden notice for "jevify": bulk classification through the eval kernel's `judge()`. */
 export const JEVIFY_NOTICE: string = jevifyNotice.trim();
+
+/** Hidden notice for "caibi": the CAIBI watchdog (can-I-bitch...-it) fires on loop/stall. */
+export const CAIBI_NOTICE: string = caibiNotice.trim();
 
 /** Hidden notice for "orchestrate", naming only the tools the session actually exposes. */
 export function renderOrchestrateNotice({ tools }: Pick<MagicKeywordContext, "tools">): string {
@@ -103,6 +107,15 @@ export const MAGIC_KEYWORDS = [
 		// The contract is entirely about the eval kernel's `judge()` helper.
 		requires: ["eval"],
 		notice: () => JEVIFY_NOTICE,
+	},
+	{
+		id: "caibi",
+		word: "caibi",
+		hue: [0, 360],
+		label: "CAIBI Keyword",
+		description: "Let standalone caibi inject the CAIBI watchdog notice into the prompt",
+		requires: [],
+		notice: () => CAIBI_NOTICE,
 	},
 ] as const satisfies readonly MagicKeyword[];
 

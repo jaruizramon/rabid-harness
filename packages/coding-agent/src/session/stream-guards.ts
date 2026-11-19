@@ -128,9 +128,25 @@ export class LoopGuards {
 	#toolCallLoopGuard: ToolCallLoopGuard | undefined;
 	#toolCallLoopGuardSettingsKey: string | undefined;
 	#redirectIssued = false;
+	#tripped = false;
 
 	constructor(host: StreamGuardsHost) {
 		this.#host = host;
+	}
+
+	/**
+	 * Whether the guard aborted a run for a repeated call and is waiting for the
+	 * user. Anything that would nudge the model after that abort (the bitch-slap
+	 * watchdog) must stand down: the nudge re-enters the same transcript and
+	 * re-samples the call that was just stopped.
+	 */
+	get tripped(): boolean {
+		return this.#tripped;
+	}
+
+	/** Clears the trip: a new user instruction restarts the loop budget. */
+	reset(): void {
+		this.#tripped = false;
 	}
 
 	/** Records a completed turn, redirects the first repeat, and stops an ignored one. */
@@ -157,6 +173,7 @@ export class LoopGuards {
 				"loop-guard",
 			);
 			this.#redirectIssued = false;
+			this.#tripped = true;
 			// A new run starts from a clean detector; the aborted run's call count
 			// must not make the next, genuinely different attempt look like a loop.
 			this.#toolCallLoopGuard = undefined;

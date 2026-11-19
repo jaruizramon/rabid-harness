@@ -353,7 +353,9 @@ export function getSelectListTheme(): SelectListTheme {
 export function getSlashCommandTypeIcon(name: SlashCommandIconName): string | undefined {
 	if (typeof theme === "undefined" || theme.getSymbolPreset() === "ascii") return undefined;
 	const icon = theme.cmd[name];
-	return icon.length > 0 ? icon : undefined;
+	// A name missing from the active preset must degrade to no column, not
+	// throw mid-construction and take the whole startup down with it.
+	return icon && icon.length > 0 ? icon : undefined;
 }
 
 export function getEditorTheme(): EditorTheme {

@@ -301,6 +301,9 @@ describe("slm compaction method", () => {
 
 		const entry = latestCompaction();
 		expect(entry.method).toBe("slm");
+		// The chip reports the collapse point the decision used: the live trigger
+		// size, not the stale prompt billing from before the pending turn.
+		expect(entry.tokensBefore).toBe(THRESHOLD);
 		expect(entry.summary).toContain("## Goal");
 		expect(entry.summary).toContain("MUST keep X");
 		expect(entry.summary).toContain("## User messages (verbatim; authoritative)");

@@ -6,6 +6,23 @@ import type { SlashCommandSpec } from "./types";
 
 export const BUILTIN_CONTROL_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 	{
+		name: "redraw",
+		icon: "restart",
+		description: "Rebuild the screen and terminal scrollback from the conversation",
+		handle: async (_command, runtime) => {
+			await runtime.output("Redraw is only available in the interactive terminal.");
+			return commandConsumed();
+		},
+		handleTui: (_command, runtime) => {
+			// A client that attached after the history was written (screen/tmux, the web
+			// terminal, a reconnected browser) has an empty terminal buffer. This is the
+			// same destructive replay a theme swap uses outside a multiplexer: erase the
+			// terminal history and re-emit the conversation, so scrolling works again.
+			runtime.ctx.ui.requestRender(true, { clearScrollback: true });
+			return commandConsumed();
+		},
+	},
+	{
 		name: "force",
 		icon: "hammer",
 		description: "Force next turn to use a specific tool",

@@ -1,5 +1,19 @@
 Build a parametric 3D scene one piece at a time.
 
+`part` **`y` is the bottom face**, not the centre: a wall at `y = 5` floats. Put a grounded wall
+at `y = 0`, or omit `y` and let `on` derive it. A batch is atomic — if one entry is rejected,
+none of that batch is kept; fix the named entry and resend it.
+
+**Before a round tower:** `part` shape `cylinder` is a round straight shaft; `frustum` is a
+**tapered polygon** (`sides` defaults to 4, `topWidth` is the top width, not a fraction). A
+cylindrical tower is `cylinder`, not `frustum`.
+
+**Before a ring of pieces:** fins, legs, bolts, columns or portholes around a shaft are
+`on: "<shaft>"` + `radial: N`, never hand-typed x/z. The tool spaces the copies evenly, puts
+each one's inner face on the shaft (sunk 0.01 so it joins) and turns it outward, and returns
+tags `<tag>_1..<tag>_N`. A box of `w` x `d` has its **depth `d` radial and its width `w`
+tangential** — read the returned positions instead of computing angles.
+
 ## Sequence
 
 | request                               | calls                                                             |
@@ -7,26 +21,53 @@ Build a parametric 3D scene one piece at a time.
 | a city, town, neighbourhood, district | `city` → `emit`                                                   |
 | a house or small structure            | `building` → `emit`                                               |
 | a human figure                        | `figure` → `emit`                                                 |
-| a tower                               | `massing` (with `style`) → `emit`                                 |
+| a rectangular tower                  | `massing` (with `style`) → `emit`                                 |
+| a round tower or a tower cluster      | `part` with `cylinder` shafts + cylinder bands → `emit`           |
 | several buildings or a street         | repeated `building` / `massing` with `tag` + `x`/`z`, then `emit` |
+| a playable map / level                | `part` floor + walls + labelled zones → `groom` → `emit`          |
 | anything else                         | `part` (batched with `on`/`mount`) → `emit`                       |
 
 `emit` is the only op that writes a file. `building` and `figure` derive every dimension they can,
-so pass the few numbers they ask for and let them work. The tool computes every derived dimension — stacking heights, window pitch, overhangs, mast placement — so do not do that arithmetic yourself.
+so pass the few numbers they ask for and let them work. For an interior or level, add **floor
+solids** — the renderer's ground is not a playable floor — and judge the layout from the **aerial**
+preview; use the page's click-to-walk camera for a player view, not the eye preset. The tool computes every derived dimension — stacking heights, window pitch, overhangs, mast placement — so do not do that arithmetic yourself.
 
 Sequence:
 
 1. `massing` with `style`, `baseWidth` and `totalHeight`. The style supplies tiers, taper, plan, corners, crown, base, roof, opening rhythm, ornament and material, so pass only what the request actually pins. Returns each tier's resolved `y`, width, height, `top` and the window grid already attached to it.
 2. `windows` on a tier only to change the density you were given: `rows` and `cols`. The grid is already on every tier, on **all four facades**; never emit individual windows.
 3. `cornice`, `door`, `mast` — each takes `on: "<tag>"` and sizes itself from that part.
-4. `emit` writes a self-contained HTML file (default `scene3d.html`) that renders the scene with Three.js.
-5. `emit` with `preview: true` returns an eye-level and an aerial screenshot of that file. Use it before you report a scene as finished.
+4. `groom` for a playable level: it path-traces the labelled floor and reports blocked zones. `emit` runs the same groom and refuses to write a spawn scene whose ground anchors are in different components. Label the zones (`spawn`, `mid`, `catwalk`, `courtyard`, `path`), the floor (`floor`) and the walls (`wall`); carve a 1.0–1.6 m opening on every edge.
+5. `emit` writes a self-contained HTML file (default `scene3d.html`) that renders the scene with Three.js. It warns when the path previously held a different part count; one path per scene, and `reset` between scenes. A cutaway building's eye preview now sits inside the largest floor.
+6. `emit` with `preview: true` returns a three-quarter and an aerial screenshot of that file. Use it before you report a scene as finished. To share the file, allocate a port with `free-port` (8080/8090/37900 are reserved); for a phone, bind `0.0.0.0` and use the tailnet DNS/IP.
 
 `building` builds a house shell in one call: foundation, per-storey slabs, exterior walls,
 interior partitions, doors, windows and a stair, from `w`, `d`, `height`, `storeys`,
-`storeyHeight`, `wallThickness`. `cutaway` removes the front and right walls and swaps the roof
+`storeyHeight`, `wallThickness`. `partitions` defaults to **false for a cutaway** (use one open room for a kitchen/dirty room) and true for a closed house; set `partitions: false` to remove the centre cross-walls. `cutaway` removes the front and right walls and swaps the roof
 for a parapet so the interior is visible. Use it for any house or small structure instead of
 placing walls by hand.
+
+**Navigation groom.** `groom` builds a clearance grid over the labelled floor, treats walls,
+cover, closed doors and other solids as obstacles, and BFS-traces from the zone labels. It reports
+each anchor that landed in another component with the nearest blocker and coordinates, so
+`wall at (-2.0, 14.0); carve a 1.0–1.6 m opening` names the fix. `groom {from:"spawn_t",
+to:"courtyard"}` tests one edge. An elevated anchor (catwalk) needs a labelled `ramp`/`stair`
+from the ground. Optional `radius` (player clearance, default 0.3) and `cell` (grid size, default
+0.25). `emit` runs this automatically and blocks a spawn scene with a `blocked` ground anchor.
+
+**Material names are fixed:** `stone`, `glass`, `metal`, `window`, `accent`. Wood, paint, fabric,
+plastic, brass, tile, cardboard, fur and every other name is rejected. For those, use
+`material: "accent"` plus the hex `color`. `part` also auto-promotes to `accent` when no material is
+given, or when `stone` carries a hex — so a bare `color` does render, and naming `accent` is how you
+make that certain. `glass`, `metal` and `window` keep their surface and ignore `color`.
+
+**Shape defaults — read this before a round tower.** `part` defaults to `box`. `cylinder` is a
+round, straight shaft: `w` is the diameter, `d` defaults to `w`. `frustum` is a **tapered
+polygon**, not a cylinder: `sides` defaults to `4` (a box), `8` is an octagon, `24` is nearly
+round; `topWidth` is the **top face width**, not a taper fraction, and defaults to `w`. A
+cylindrical tower is `cylinder`; a tapered tower is `frustum` with `topWidth < w` and
+`sides: 24`. Never build a straight round tower with `frustum` and no `sides` — it becomes a
+box.
 
 **City.** `city` builds a whole street grid in one call: `blocks` for a square grid (default 4), or
 `blocksX` + `blocksZ` for a rectangle — both up to 24, so a 17x9 district is still one call.
@@ -86,20 +127,44 @@ chest, pelvis, arms with elbows, hands with phalanges, legs with knees, feet, an
 `height`, optionally `build` (`slim`/`regular`/`heavy`), `fingers`, `face`. Use it instead of
 placing fifty parts: the tool owns the proportions, so you only choose the build.
 
+Dress a figure with colours, never with garment parts: `skin` (head, neck, hands, uncovered
+limbs), `top` (chest, shoulders, upper arms), `trousers` (pelvis (hips), thighs, knees, shins and the
+pelvis underside (crotch) — there is no separate crotch part), `shoes` (feet), and
+`sleeves: "short" | "long"`. One garment gets one hex on every part it covers; jeans are the same
+`trousers` hex from the pelvis (hips) through both thighs, both knees and both shins, and no extra
+solid is added. If the reference wears something this cannot express (a skirt or coat), build that
+region with `part` and recolour it — do not lay a shell over the body.
+
 `part` places free-form primitives for anything else:
 
 | `shape`   | use it for                                                                   |
 | --------- | ---------------------------------------------------------------------------- |
 | `box`     | slabs, panels, feet, blocks                                                  |
+| `cylinder` | round, **straight** shafts: cylindrical towers, columns, drums (`w` = diameter) |
 | `capsule` | limbs, fingers, necks — anything that should not read as a cuboid            |
 | `sphere`  | heads, joints, eyes                                                          |
 | `cone`    | noses, spires, tapered tips                                                  |
-| `frustum` | a tapered box (`topWidth` sets the small face) — torso, thighs, tower shafts |
+| `frustum` | a **tapered polygon**: `topWidth` is the top width, `sides` 4/8/24 = box/octagon/round |
+| `chamfered` | a box with cut corners: `chamfer` is the cut depth                      |
+| `torus`   | a ring/pipe: `w` outer diameter, `h` tube diameter, `d` depth                |
+| `icosahedron` | low-poly rock, bush, rubble: `w` diameter                              |
+| `sign`    | a text panel: `w`/`h`/`d`, `text` (80 chars), `textColor`, `background`      |
 | `wedge`   | a ramp: `high` names the tall side, `lift` raises the low edge               |
+| `dome`    | a revolution: `profile` onion/bell/hemisphere/ogee/pointed                   |
 
-`w` is required. `h` defaults to `w` for a sphere; `d` defaults to `w` for a sphere, capsule,
-cone or frustum. A box needs all three. Omit the dimensions the shape does not distinguish; never
-repeat a diameter three times.
+`w` is required. `h` defaults to `w` for a sphere/icosahedron; `d` defaults to `w` for a sphere,
+capsule, cone, cylinder, frustum or icosahedron, to `h` for a torus, and to `0.05` for a sign.
+A box needs all three. Omit the dimensions the shape does not distinguish; never repeat a
+diameter three times. **Minimum dimension is 0.02**; details below that are rejected. Use
+0.05–0.1 for visible trim, sockets and frames. A `sign` is the only way to put readable text in a
+scene: `{shape:"sign", w:2.5, h:0.8, d:0.05, text:"Asmon Gold", textColor:"#ffd27a",
+background:"#111111"}`; a box will not contain text.
+
+**Round shafts.** Use `cylinder` for a straight round tower and `frustum` only for a taper;
+bands are short cylinders slightly wider than their shaft. If the reference is a cluster, read
+each shaft's measured centre, diameter and height from the image — do not copy a fixed layout or
+a fixed number of shafts. The reference and the brief decide the composition; `calculate` and the
+returned extents keep it dimensionally honest.
 
 **Batch.** `part` also takes `parts: [...]`, each entry with the same fields as a single part.
 Use one batch for lamps, trees, road segments, windows and repeated decoration instead of dozens
@@ -113,12 +178,23 @@ of calls.
   puts the missing y on the host's top face; `left`/`right`/`front`/`back` derive the missing
   perpendicular axis and centre y on `at` (0-1, default 0.5; `mount: "left", at: 0.85` is a
   shoulder). Explicit x/y/z always win.
+- `radial: N` (2-64) on a part with `on: "<round host>"` rings N copies evenly around it:
+  the tool derives x, z, each copy's `rotY` and the radius (`host radius + d/2 - 0.01`),
+  counting from `start` degrees (default 0). Tags become `<tag>_1..<tag>_N`. The host must be
+  `cylinder`, `frustum`, `cone`, `dome` or `sphere`; on a box, use `mount` per side instead.
+  Drop explicit x/z with `radial` — they are rejected. `at` and `align` still set the height.
 - A named host must actually touch the part. If you pass a conflicting coordinate the call is
   rejected with both boxes, so drop that coordinate or drop `on`.
 
 The renderer supplies the ground plane at the lowest part's y. Do not model a `ground` part.
 Anything whose bottom is within 0.5 units of y = 0 is grounded and needs no host. Anything higher
 must be attached with `on`, or `emit` refuses the scene.
+
+**Attachment repair.** `on` derives the coordinates you omit. If an explicit `x`/`y`/`z` does not
+touch the host, the tool retries the host-derived placement and returns `auto-placed on <host>`;
+read the returned position. A raised floor slab is a host, not the renderer ground: put props on
+`b_slab_1` (or at its top `y`), not at `y=0.45`. `unparented` errors name the nearest floor/wall
+and the exact `y`/`on` to use.
 
 **Completion contract.** A scene does not exist until `emit` returns
 `wrote N parts to <path>`. That line is the proof: report it and stop. Never tell the user a file
@@ -141,7 +217,9 @@ Rules the tool enforces, so plan around them:
 - Without `tag`, `massing` can only be called once and `building`/`figure` once; with `tag`,
   place as many as you need.
 - `taper` is 0.6–0.95 and each tier is that fraction of the one below, so the silhouette narrows by construction.
-- A `door` only attaches to a part that starts on the ground.
+- A `door` only attaches to a part that starts on the ground. It is a closed leaf; it does not
+  create an opening. For a passage, `carve` the wall (or leave a gap) and do not put a door
+  leaf across it.
 - `cornice` height must fit inside its host; `overhang` is capped at 1.2 m (and 40% of the host
   width), because a cornice is a ledge, not a roof.
 - `mast` width is capped at 35% of its host width — a mast is thin.
@@ -159,8 +237,31 @@ Rules the tool enforces, so plan around them:
   camera (shift runs, Esc returns to orbit). Window grids render as instanced meshes, so a city
   with thousands of panes is still two draw calls of glazing.
 
+For the full shape/op catalogue, `rag query="scene3d shapes sign torus" collection="gamedev"`
+returns the `scene3d-shapes` reference (all shapes, fields, materials, attachment and errors).
+
+For a deathmatch map, arena or other playable level, read the level-design RAG first:
+`rag query="deathmatch map layout scale cover catwalk" collection="gamedev"`. The floor is the
+playable footprint + 1–2 m, not a giant apron; a catwalk is 3 m wide with rails and two ways
+down; `validate` reports `floor-apron` when the slab runs far past the walls.
+
+**An edge is a real opening.** `carve` a box wall (`width` 1.0–1.6, `height` 2.1, `bottom: 0`)
+or split the wall into two segments with that gap. At a **catwalk** edge, set `bottom` to the
+catwalk elevation, not 0; a floor-level hole does not connect a raised route. A continuous wall
+across an edge blocks the map. A `door` part is a **closed leaf** and blocks the opening; do not use it on a gameplay
+connection. Trace every spawn → mid → catwalk → courtyard → path edge in the aerial before
+calling the level connected.
+
+For a facade, cornice, arch, pilaster, balustrade or other ornament, read `skill://architecture`
+first — it carries the 3D facade part grammar, complex-solid recipes and the projection dimensions.
+Then build with `part`, using labels (`cornice`, `arch`, `balustrade`, …) so the part can be
+edited on its own.
+
 For human or animal figures, read `skill://anatomy` first — including the schematic images under
-`skill://anatomy/assets/` — then build with `part`. `massing` is for towers, not bodies.
+`skill://anatomy/assets/` — then build with `figure` or `part`. The hand is not five capsules:
+read the thenar, hypothenar, interossei and pulp masses there. `massing` is for towers, not
+bodies. Clothing is a colour on the body, not a garment-shaped solid; a clothed reference gets
+no extra shells.
 
 Materials are a fixed vocabulary: `stone` (pale masonry), `glass` (dark reflective), `metal` (bright steel), `window` (emissive), `accent` (uses `color`).
 

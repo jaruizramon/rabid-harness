@@ -153,7 +153,7 @@ describe("calculate", () => {
 	it("rejects an equation without solveFor", async () => {
 		const { text, isError } = await run({ formula: "x = 1" });
 		expect(isError).toBe(true);
-		expect(text).toContain("equation requires solveFor");
+		expect(text).toContain("equation, not an expression");
 	});
 
 	it("rejects an unknown name that is neither known nor solved", async () => {

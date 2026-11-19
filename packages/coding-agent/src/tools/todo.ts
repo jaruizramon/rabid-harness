@@ -396,6 +396,37 @@ function removeTasks(phases: TodoPhase[], entry: TodoOpEntryValue, errors: strin
 	return phases;
 }
 
+/**
+ * A status op that changed nothing is an error, not a success.
+ *
+ * `{op:"done", phase}` on an already-completed phase used to return the same
+ * "N/N done" text as a real completion: the cheapest call in the tool was also
+ * the only one that always succeeded, so a model that could not form a working
+ * payload settled on it and repeated it until the run was aborted. Report what
+ * did not change and name the next call instead.
+ */
+function rejectNoChange(
+	verb: "start" | "done" | "drop" | "unblock",
+	entry: TodoOpEntryValue,
+	phases: TodoPhase[],
+	errors: string[],
+): void {
+	const target = entry.task ? `Task "${entry.task}"` : entry.phase ? `Phase "${entry.phase}"` : "The todo list";
+	const next = nextActionableTask(phases);
+	const state =
+		verb === "start"
+			? "already in progress"
+			: verb === "done"
+				? "already completed"
+				: verb === "drop"
+					? "already dropped"
+					: "not blocked";
+	const advice = next
+		? `Next open task: "${next.content}" — advance it with {op:"start", task:"${next.content}"} or {op:"done", task:"${next.content}"} once its result exists.`
+		: "Every task is closed — the todo list is not the deliverable: create or verify the artifact with write/bash, then report to the user.";
+	errors.push(`${target} is ${state}; nothing changed. ${advice}`);
+}
+
 function applyEntry(phases: TodoPhase[], entry: TodoOpEntryValue, errors: string[]): TodoPhase[] {
 	switch (entry.op) {
 		case "init":
@@ -403,26 +434,45 @@ function applyEntry(phases: TodoPhase[], entry: TodoOpEntryValue, errors: string
 		case "start": {
 			const hit = resolveTaskOrError(phases, entry.task, errors);
 			if (!hit) return phases;
+			if (errors.length > 0) return phases;
+			let changed = hit.task.status !== "in_progress";
 			for (const phase of phases) {
 				for (const candidate of phase.tasks) {
 					if (candidate.status === "in_progress" && candidate !== hit.task) {
 						candidate.status = "pending";
+						changed = true;
 					}
 				}
+			}
+			if (!changed) {
+				rejectNoChange("start", entry, phases, errors);
+				return phases;
 			}
 			hit.task.status = "in_progress";
 			return phases;
 		}
 		case "done": {
-			for (const task of getTaskTargets(phases, entry, errors)) {
+			const targets = getTaskTargets(phases, entry, errors);
+			if (errors.length > 0) return phases;
+			let changed = 0;
+			for (const task of targets) {
+				if (task.status === "completed") continue;
 				task.status = "completed";
+				changed++;
 			}
+			if (changed === 0) rejectNoChange("done", entry, phases, errors);
 			return phases;
 		}
 		case "drop": {
-			for (const task of getTaskTargets(phases, entry, errors)) {
+			const targets = getTaskTargets(phases, entry, errors);
+			if (errors.length > 0) return phases;
+			let changed = 0;
+			for (const task of targets) {
+				if (task.status === "abandoned") continue;
 				task.status = "abandoned";
+				changed++;
 			}
+			if (changed === 0) rejectNoChange("drop", entry, phases, errors);
 			return phases;
 		}
 		case "block": {
@@ -452,12 +502,15 @@ function applyEntry(phases: TodoPhase[], entry: TodoOpEntryValue, errors: string
 				errors.push("unblock requires a task or phase target");
 				return phases;
 			}
+			let changed = 0;
 			for (const task of getTaskTargets(phases, entry, errors)) {
 				if (task.status === "blocked") {
 					task.status = "pending";
 					task.blocker = undefined;
+					changed++;
 				}
 			}
+			if (errors.length === 0 && changed === 0) rejectNoChange("unblock", entry, phases, errors);
 			return phases;
 		}
 		case "rm":

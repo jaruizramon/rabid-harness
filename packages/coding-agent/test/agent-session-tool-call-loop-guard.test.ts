@@ -392,6 +392,13 @@ describe("AgentSession tool-call loop guard", () => {
 		);
 		expect(aborted?.errorMessage).toContain("Stopped:");
 		expect(aborted?.errorMessage).toContain("repeated with identical arguments");
+
+		// The watchdog stands down while tripped: nudging now would re-enter the
+		// transcript this abort just stopped. The next user prompt clears it.
+		expect(session.loopGuardTripped).toBe(true);
+		await session.prompt("try something else");
+		await session.waitForIdle();
+		expect(session.loopGuardTripped).toBe(false);
 	});
 
 	it("keeps a blocked call blocked across a mid-turn steer", async () => {

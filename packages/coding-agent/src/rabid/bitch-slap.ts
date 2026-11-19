@@ -46,6 +46,13 @@ export interface BitchSlapState {
 	readonly incompleteTasks: number;
 	/** Open todo lines, used by the escalated corrective. */
 	readonly openTasks?: readonly string[];
+	/**
+	 * The loop guard already aborted a run for a repeated tool call and is
+	 * waiting for the user. A corrective cannot change that state — it re-enters
+	 * the same transcript and re-samples the same first token — so stand down
+	 * until the user speaks again.
+	 */
+	readonly loopGuardTripped?: boolean;
 	readonly now: number;
 }
 
@@ -53,6 +60,8 @@ export interface BitchSlapDecision {
 	readonly verdict: BitchSlapVerdict;
 	readonly reason?: BitchSlapReason;
 	readonly detail?: string;
+	/** The tool the corrective must forbid, when the loop is a repeated call. */
+	readonly tool?: string;
 	/** Stable key for the stuck state; the watchdog slaps each key once. */
 	readonly signature?: string;
 }
@@ -64,13 +73,14 @@ function stableValue(value: unknown): string {
 	return `{${keys.map(key => `${JSON.stringify(key)}:${stableValue(value[key])}`).join(",")}}`;
 }
 
-function toolCallEntries(message: AgentMessage): { id?: string; signature: string }[] {
+function toolCallEntries(message: AgentMessage): { id?: string; name: string; signature: string }[] {
 	if (message.role !== "assistant" || !Array.isArray(message.content)) return [];
-	const entries: { id?: string; signature: string }[] = [];
+	const entries: { id?: string; name: string; signature: string }[] = [];
 	for (const part of message.content) {
 		if (!isRecord(part) || part.type !== "toolCall" || typeof part.name !== "string") continue;
 		entries.push({
 			...(typeof part.id === "string" ? { id: part.id } : {}),
+			name: part.name,
 			signature: `${part.name}:${stableValue(part.arguments)}`,
 		});
 	}
@@ -116,11 +126,20 @@ function overlap(left: ReadonlySet<string>, right: ReadonlySet<string>): number 
 
 /** Sample the branch and decide whether the agent is stuck. */
 export function detectBitchSlap(state: BitchSlapState): BitchSlapDecision {
+	// The loop guard stopped the run and told the user to send new instructions.
+	// Stepping in here is what turned one abort into six in a 4B session: each
+	// slap restarted the identical transcript, whose first token was the call
+	// that had just been aborted.
+	if (state.loopGuardTripped === true) return { verdict: "nah" };
 	const assistants = state.messages.filter(message => message.role === "assistant").slice(-LOOP_WINDOW);
 
 	// Results are keyed by call id so a repeated call can be judged by what it produced.
 	const resultsById = new Map<string, string>();
+	const toolNameById = new Map<string, string>();
 	for (const message of state.messages) {
+		for (const entry of toolCallEntries(message)) {
+			if (entry.id !== undefined) toolNameById.set(entry.id, entry.name);
+		}
 		if (message.role !== "toolResult") continue;
 		const id = (message as { toolCallId?: unknown }).toolCallId;
 		if (typeof id === "string") resultsById.set(id, textOf(message));
@@ -143,6 +162,7 @@ export function detectBitchSlap(state: BitchSlapState): BitchSlapDecision {
 		return {
 			verdict: "bitchslapping",
 			reason: "looping",
+			tool,
 			detail: `you called \`${tool}\` ${ids.length} times with the same arguments in the last ${assistants.length} turns`,
 			signature: `loop:tool:${signature}`,
 		};
@@ -152,16 +172,21 @@ export function detectBitchSlap(state: BitchSlapState): BitchSlapDecision {
 	// rephrased, cannot make the answer change.
 	const results = state.messages.filter(message => message.role === "toolResult").slice(-LOOP_WINDOW);
 	const resultCounts = new Map<string, number>();
+	const toolByResultText = new Map<string, string>();
 	for (const message of results) {
 		const text = textOf(message);
 		if (text.length < MIN_LOOP_TEXT) continue;
 		resultCounts.set(text, (resultCounts.get(text) ?? 0) + 1);
+		const id = (message as { toolCallId?: unknown }).toolCallId;
+		const tool = typeof id === "string" ? toolNameById.get(id) : undefined;
+		if (tool !== undefined && !toolByResultText.has(text)) toolByResultText.set(text, tool);
 	}
 	for (const [text, count] of resultCounts) {
 		if (count < LOOP_RESULT_REPEATS) continue;
 		return {
 			verdict: "bitchslapping",
 			reason: "looping",
+			...(toolByResultText.has(text) ? { tool: toolByResultText.get(text) } : {}),
 			detail: `the same tool output came back ${count} times in the last ${results.length} results`,
 			signature: `loop:result:${Bun.hash(text).toString(36)}`,
 		};
@@ -243,7 +268,11 @@ export class BitchSlapWatchdog {
 		const tasks =
 			state.openTasks !== undefined && state.openTasks.length > 0
 				? state.openTasks
-				: ["(no open todo item: name the next concrete action)"];
+				: [
+						decision.tool
+							? `(no open todo item: the todo list is not the deliverable — do NOT call \`${decision.tool}\` again; produce or verify the artifact)`
+							: "(no open todo item: name the next concrete action)",
+					];
 		return {
 			slap: true,
 			reason: decision.reason,
@@ -251,6 +280,7 @@ export class BitchSlapWatchdog {
 			text: prompt.render(hard ? bitchSlapHardPrompt : bitchSlapPrompt, {
 				detail: decision.detail ?? "you are not making progress",
 				tasks,
+				...(decision.tool ? { tool: decision.tool } : {}),
 			}),
 		};
 	}

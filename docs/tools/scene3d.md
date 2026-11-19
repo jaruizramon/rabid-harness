@@ -15,9 +15,9 @@
 | ---------- | ------------------------------------------------------------------------------------------- |
 | `city`     | Whole street grid in one call: streets, pads, lots, landmark tower, parks, furniture.        |
 | `massing`  | Tower from a style (setbacks, crown, mast, windows), 12–600 wide, 40–5000 tall.              |
-| `building` | House/structure shell with floors, walls, partitions, stairs, windows, roof; optional cutaway. |
-| `figure`   | Human body from the 8-head canon.                                                           |
-| `part`     | Literal pieces: `{tag, shape, w, h, d, x, y, z, material, color, on, ...}`.                  |
+| `building` | House/structure shell with floors, walls, partitions, stairs, windows, roof; `cutaway` opens it; `partitions` defaults false when cutaway, true when closed. |
+| `figure`   | Human body from the 8-head canon; `skin`/`top`/`trousers`/`shoes`/`sleeves` recolour body parts without adding garment geometry. |
+| `part`     | Literal pieces: `{tag, label, shape, w, h, d, x, y, z, material, color, on, ...}`.            |
 | `windows`  | Replace a part's facade grid: `on`, `rows`, `cols`.                                          |
 | `cornice`  | Cornice band on a part: `on`, `height`, `overhang`, `material`.                              |
 | `door`     | Door leaf on a wall: `on`, `width`, `height`, `color`.                                       |
@@ -25,28 +25,58 @@
 | `carve`    | Punch a real opening through a box: `on`, `side`, `width`, `height`, `bottom`, `depth` (niche). |
 | `slice`    | Turn a box into a wedge ramp: `on`, `side`, `drop` or `angle`.                               |
 | `curve`    | Arc of segments: `segments`, `radius`, `sweep`, `start`, `h`, `d`.                           |
-| `view`     | Compact state report (counts, bounds, last emit); `tag` lists matching parts.                |
-| `validate` | Structural problems: unparented, degenerate, occluder, sliver, coplanar, duplicate, overlap. |
+| `view`     | Compact state report (counts, label counts, bounds, last emit); `tag` or `label` lists matching parts. |
+| `validate` | Structural problems: unparented, degenerate, occluder, sliver, coplanar, duplicate, overlap, slender, floor-apron. |
+| `groom`    | Navigation pass: grid the labelled floor, BFS from `spawn`/`mid`/`catwalk`/`courtyard`/`path`, report blocked anchors and the nearest blocker; `from`/`to` test one edge, `radius` clearance, `cell` grid size. |
 | `reset`    | Clear the scratchpad (scene part cap returns to 600).                                        |
-| `emit`     | Write the HTML page: `path`, `preview` (renders eye + aerial screenshots).                   |
+| `emit`     | Write the HTML page: `path`, `preview` (renders eye + aerial screenshots); `L` toggles labels. |
 
 ## Geometry
 
 | Shape      | Fields                                                                 |
 | ---------- | ---------------------------------------------------------------------- |
 | `box`      | `w h d`                                                                |
-| `cylinder` | `w h d`, `sides`                                                       |
+| `cylinder` | round, straight shaft; `w` is the diameter, `d` defaults to `w`         |
 | `cone`     | `w h d`, `sides`                                                       |
-| `frustum`  | `w h d`, `topWidth`, `sides`                                           |
+| `frustum`  | tapered polygon: `w h d`, `topWidth` (top width), `sides` (4 box, 8 octagon, 24 round) |
+| `chamfered` | `w h d`, `chamfer` (corner cut depth)                                 |
+| `torus`    | `w` outer diameter, `h` tube diameter, `d` depth                        |
+| `icosahedron` | `w` diameter; `h`/`d` default to `w`                                |
+| `sign`     | `w h d`, `text` (80 chars), `textColor`, `background`                   |
 | `sphere`   | `w h d`                                                                |
 | `capsule`  | `w h d`                                                                |
 | `wedge`    | ramp: `high` (tall side), `lift` (low-edge height)                     |
 | `dome`     | lathe: `profile` = `onion`/`bell`/`hemisphere`/`ogee`/`pointed`        |
 
+A cylindrical tower is `cylinder`, not `frustum`. `frustum` is a tapered polygon and defaults
+to 4 sides; use `sides: 24` for a round taper. `topWidth` is the top width, not a taper fraction.
+The minimum dimension is `0.02`; details below that are rejected, and 0.05–0.1 is the practical
+range for trim, sockets and frames. `sign` is the only text-bearing shape. A torus needs
+`w > h + 0.02`.
+
 Placement is `x` (centre), `y` (bottom face), `z` (centre); size is `w`/`h`/`d`; rotation is
-`rotX`/`rotY`/`rotZ` in degrees. Materials: `stone`, `glass`, `metal`, `window`, `accent`
-(`accent` takes `color` as `#rrggbb`; `0x…` is normalised, anything else is rejected).
-Attachment is `on: "<tag>"` (the part is placed against that host), `mount`, `align`.
+`rotX`/`rotY`/`rotZ` in degrees and applies to every shape, including `capsule`, `cylinder`,
+`cone` and `frustum`. Materials: `stone`, `glass`, `metal`, `window`, `accent` (`accent` takes
+`color` as `#rrggbb`; `0x…` is normalised, anything else is rejected). A `part` with no material, or
+`stone` with a hex, is auto-promoted to `accent`; `glass`, `metal` and `window` ignore `color`.
+Attachment is `on: "<tag>"` (the part is placed against that host), `mount`, `align`. If explicit
+coordinates miss the host, the tool retries the host-derived placement and reports `auto-placed`.
+`radial: N` (2-64) with `on` rings N copies evenly around a round host (`cylinder`, `frustum`,
+`cone`, `dome`, `sphere`), deriving x, z, the radius (`host radius + d/2 - 0.01`) and each copy's
+`rotY` from `start`; tags become `<tag>_1..<tag>_N`. Explicit x/z is rejected with `radial`.
+`emit` warns when a path previously held a different part count; use one path per scene and `reset`
+between scenes.
+
+## Figures
+
+`figure` takes `height`, `build`, `fingers`, `face`, and clothing colours: `skin` (head, neck,
+hands, uncovered limbs), `top` (chest, shoulders, upper arms), `trousers` (pelvis (hips), thighs,
+knees, shins and the pelvis underside (crotch); there is no separate crotch part), `shoes` (feet),
+and `sleeves: "short" | "long"`. A colour tints the part that already exists; no garment part is
+emitted. A dressed figure with no explicit `skin` gets a skin tone. Use `part` for a pose or a loose
+garment the generator cannot express, and recolour the covered volumes rather than adding a shell.
+For proportions, the hand masses, clothing-as-colour rules and the schematic images, read
+`skill://anatomy` first — its assets are under `skill://anatomy/assets/`.
 
 ## Strict arguments
 
@@ -66,8 +96,23 @@ names `blocksX`/`blocksZ`). Nothing is silently dropped.
 
 ## Emit
 
-`emit` writes the page and, with `preview: true`, returns two screenshots (eye level and
-aerial) rendered in headless Chromium. The reply `wrote N parts to <path>` is the proof that the
+`emit` writes the page and, with `preview: true`, returns two screenshots (three-quarter and
+aerial) rendered in headless Chromium. It also runs `groom`; a spawn scene with a blocked ground
+anchor is refused before writing.
+
+## Navigation groom
+
+`groom` is the final navigation check for a playable level. It labels nothing itself: it reads the
+existing `floor`, `wall`, `spawn`, `mid`, `catwalk`, `courtyard`, `path`, `ramp` and `stair`
+labels/tags, builds a clearance grid over the floor, marks walls/cover/closed doors as obstacles,
+and BFS-traces from the zone anchors. Blocked anchors are reported with the nearest wall/door tag
+and coordinates, e.g. `blocked: mid [mid] is in another component — wall_mid at (-2.0, 14.0);
+carve a 1.0–1.6 m opening`. An elevated anchor also needs a labelled ramp/stair from the ground.
+
+Use `groom {from:"spawn_t", to:"courtyard"}` to test a single edge. `emit` runs the full groom and
+refuses to write a scene with a `spawn` anchor and a blocked ground path; other scenes get the
+report as a warning. Both use the fitted overview distance, so a tall tower is
+never cropped and an aerial is not a speck. The reply `wrote N parts to <path>` is the proof that the
 file exists; the page carries an orbit camera (drag, wheel) and a click-to-enter WASD walk
 camera (Shift runs, Esc returns to orbit).
 

@@ -1,4 +1,4 @@
-/** The 30-second watchdog behind the "can I bitch slap it?" header. */
+/** The 30-second watchdog behind the rainbow "CAIBI" header. */
 import { describe, expect, it } from "bun:test";
 import type { AgentMessage } from "@rabid/agent-core";
 import {
@@ -208,5 +208,26 @@ describe("BitchSlapWatchdog", () => {
 
 		const nextStall = [assistant(NOW + 60_000, [{ type: "text", text: "paused again" }], "stop")];
 		expect(watchdog.evaluate(state({ messages: nextStall, incompleteTasks: 2, now: NOW + 120_000 })).slap).toBe(true);
+	});
+
+	it("stands down after a loop-guard abort instead of restarting the stopped run", () => {
+		// Six abort/nudge cycles over 13 minutes: each slap re-entered the transcript
+		// the loop guard had just stopped and re-sampled the call it aborted.
+		const calls = [1, 2, 3].map(index =>
+			assistant(NOW - 90_000 + index * 1_000, [toolCall("todo", { op: "done" }, `call-${index}`)]),
+		);
+		const stuck = state({ messages: calls, incompleteTasks: 0, loopGuardTripped: true });
+		expect(detectBitchSlap(stuck).verdict).toBe("nah");
+		expect(new BitchSlapWatchdog().evaluate(stuck).slap).toBe(false);
+	});
+
+	it("names the looping tool and refuses to re-offer an empty ledger", () => {
+		const messages = [1, 2, 3].map(index =>
+			assistant(NOW - 90_000 + index * 1_000, [toolCall("todo", { op: "done" }, `call-${index}`)]),
+		);
+		const watchdog = new BitchSlapWatchdog();
+		const decision = watchdog.evaluate(state({ messages, incompleteTasks: 0 }));
+		expect(decision.text).toContain("Do not call `todo` again in this run");
+		expect(decision.text).toContain("the todo list is not the deliverable");
 	});
 });

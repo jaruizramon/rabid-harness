@@ -1,8 +1,12 @@
 Deterministic arithmetic: a parameter sweep, or solve equations for unknowns.
 
+**Solving takes an equation, not an expression.** An equation has `=` and a named unknown in
+`solveFor`; a bare expression is evaluated, never solved. If the call is rejected for an equation,
+the fix is usually to add `solveFor` (or drop the `=` to evaluate).
+
 Sweep: `formula` is evaluated once per combination of slider positions, in declaration order (first slider outermost). `values` supplies fixed knowns, so a formula with no free variables still evaluates. `compare` adds a second expression plus `delta` and `ratio` columns.
 
-Solve: give `formula` as an equation (`lhs = rhs`); omit `= rhs` to mean `= 0`. Name the unknown in `solveFor`, and pass known quantities in `values` or as sliders. `solveFor` accepts a string or an array, and `equations` takes one equation per unknown for a system. A slider sweeps a known quantity and solves every row.
+Solve: give `formula` as an equation (`lhs = rhs`), not a bare expression; an expression with `solveFor` is read as `expression = 0`. Omit `= rhs` to mean `= 0`. Name the unknown in `solveFor`, and pass known quantities in `values` or as sliders. `solveFor` accepts a string or an array, and `equations` takes one equation per unknown for a system. A slider sweeps a known quantity and solves every row.
 
 Examples:
 

@@ -33,7 +33,9 @@ const SliderSchema = type({
 });
 
 const calculateSchema = type({
-	"formula?": type("string").describe("expression, or an equation with '=' when solveFor is given"),
+	"formula?": type("string").describe(
+		"equation (`lhs = rhs`) when solving; a bare expression is only evaluated, never solved",
+	),
 	"equations?": type("string")
 		.array()
 		.atLeastLength(1)
@@ -686,7 +688,8 @@ export class CalculateTool implements AgentTool<typeof calculateSchema, Calculat
 			if (!solving) {
 				if (params.equations !== undefined) throw new Error("equations require solveFor");
 				if (sources.length > 1) throw new Error("equations require solveFor");
-				if (sources[0]!.includes("=")) throw new Error("an equation requires solveFor");
+				if (sources[0]!.includes("="))
+					throw new Error("this is an equation, not an expression: add solveFor, or drop the `=` to evaluate");
 				if (params.guess !== undefined) throw new Error("guess is only available with solveFor");
 			}
 			if (solving && params.compare !== undefined) throw new Error("compare is only available without solveFor");

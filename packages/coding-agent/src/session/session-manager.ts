@@ -4340,6 +4340,17 @@ export class SessionManager {
 			if (breadcrumbCwd === resolvedCwd) {
 				if (!sessionDir || pathIsWithin(dir, breadcrumb.sessionFile)) {
 					chosenSession = breadcrumb.sessionFile;
+					// Conversation recency beats the breadcrumb. A session that was only
+					// opened and exited here bumps its mtime with lifecycle records, while
+					// the conversation actually continued in the same folder (another
+					// terminal, or the web terminal). Continuing the stale branch is how
+					// two devices silently diverge.
+					const sessions = await listSessions(dir, storage);
+					const newest = sessions.find(session => !isEmptySession(session));
+					const crumb = sessions.find(session => path.resolve(session.path) === path.resolve(breadcrumb.sessionFile));
+					if (newest && (newest.lastMessageAt ?? 0) > (crumb?.lastMessageAt ?? 0)) {
+						chosenSession = newest.path;
+					}
 				}
 			} else {
 				// The terminal's last session started in a different cwd. Re-root only

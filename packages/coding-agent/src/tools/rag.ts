@@ -27,10 +27,12 @@ const SNIPPET_CHARS = 140;
 const ragSchema = type({
 	"query?": type("string").describe('topic keywords, e.g. "tokio runtime features" or "sqlx sqlite pool"'),
 	"collection?": type("string").describe(
-		'restrict to one collection: ui, rust, blender, architecture, spatial, gamedev, qa; default "auto"',
+		'restrict to one collection: ui, rust, blender, architecture, anatomy, spatial, gamedev, diagrams, qa; default "auto"',
 	),
 	"source?": type("string").describe('restrict to one source, e.g. "rust-base", "rust-crates", "ui-base"'),
-	"kind?": type("string").describe("restrict to knowledge, doc, code or qa"),
+	"kind?": type("string").describe(
+		"restrict to knowledge, doc, code or qa; omit on the first query (a layout question is knowledge, not code)",
+	),
 	"limit?": type("number").describe(`index entries to show, 1-${MAX_LIMIT} (default ${DEFAULT_LIMIT})`),
 	"id?": type("number").describe("open the full chunk with this id (from a previous index)"),
 });

@@ -305,6 +305,7 @@ describe("AgentSession handoff", () => {
 		const result = await session.handoff();
 
 		expect(generateHandoffSpy).toHaveBeenCalledTimes(1);
+		expect(generateHandoffSpy.mock.calls[0]?.[1]).toBe(model);
 		expect(result?.document).toBe(handoffText);
 		expect(sideStreamCalls).toBe(1);
 		expect(capturedSideSessionId).toStartWith(`${preHandoffSessionId}:side:`);

@@ -12,6 +12,7 @@ import {
 } from "@rabid/ai";
 import { type Component, Loader, Markdown, padding, Spacer, Text, visibleWidth, wrapTextWithAnsi } from "@rabid/tui";
 import { formatDuration, logger, Snowflake, sanitizeText } from "@rabid/utils";
+import { isEnoent } from "@rabid/utils/fs-error";
 import { getActiveProfile, getConfigDirName } from "@rabid/utils/dirs";
 import { classifyTerminalMultiplexer } from "@rabid/tui/terminal-multiplexer";
 import { shouldEnableAppendOnlyContext } from "../../config/append-only-context-mode";
@@ -41,6 +42,7 @@ import { getMarkdownTheme, getSymbolTheme, theme, type Theme } from "@rabid/tui/
 import type { InteractiveModeContext } from "../../modes/types";
 import { ContextUsageView, contextUsageHead } from "@rabid/tui/status-line/context-usage";
 import type { OverlayHandle } from "@rabid/tui";
+import { FileSessionStorage } from "../../session/session-storage";
 import { ReportPanel } from "@rabid/tui/overlays/report-panel";
 import type { TspText } from "@rabid/wire";
 import { computeSessionContextBreakdown } from "../../session/context-usage-runtime";
@@ -553,7 +555,11 @@ export class CommandController {
 		const normalizedPremiumRequests = Math.round((premiumRequests + Number.EPSILON) * 100) / 100;
 
 		let info = "";
-		info += `${theme.fg("dim", "File:")} ${stats.sessionFile ?? "In-memory"}\n`;
+		if (stats.sessionFile) {
+			info += `${theme.fg("dim", "File:")} ${theme.fg("success", "STORED")}\n`;
+		} else {
+			info += `${theme.fg("dim", "File:")} ${theme.fg("warning", "RAM MODE ON")}\n`;
+		}
 		info += `${theme.fg("dim", "ID:")} ${stats.sessionId}\n`;
 		const builds = runtimeIdentityHistory(this.ctx.session.sessionManager.getEntries());
 		const running = currentRuntimeIdentity();
@@ -1374,6 +1380,37 @@ export class CommandController {
 			return;
 		}
 		await this.#runNewSessionFlow({ drop: true }, "Session deleted");
+	}
+
+	/** Hard-delete the session: file + artifacts + in-memory, then fresh session. */
+	async handleDementCommand(): Promise<void> {
+		const confirmed = await this.ctx.showHookConfirm(
+			"Dement session",
+			"Are you sure? This will zero out everything — the session file, all artifacts, and all in-memory data. This cannot be undone.",
+		);
+		if (!confirmed) {
+			this.ctx.showStatus("Dement cancelled");
+			return;
+		}
+		const sessionFile = this.ctx.sessionManager.getSessionFile();
+		// Delete session file + artifacts if persisted.
+		if (sessionFile) {
+			try {
+				const storage = new FileSessionStorage();
+				await storage.deleteSessionWithArtifacts(sessionFile);
+			} catch (err) {
+				if (!(err instanceof Error) || !isEnoent(err)) {
+					logger.warn("Failed to delete session artifacts during dement", {
+						sessionFile,
+						error: err instanceof Error ? err.message : String(err),
+					});
+				}
+			}
+		}
+		// Zero out the agent's in-memory messages so nothing survives compaction/rewind.
+		this.ctx.session.agent.reset();
+		// Reset to a brand new session; newSession drains the writer internally.
+		await this.#runNewSessionFlow({ drop: true }, "💀 Session demented");
 	}
 
 	async handleForkCommand(placement?: "pane" | "window"): Promise<void> {

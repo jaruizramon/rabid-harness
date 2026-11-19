@@ -42,6 +42,8 @@ export interface SessionSelectorEntry {
 	cwd: string;
 	title?: string;
 	modified: Date;
+	/** Last persisted message time; conversation recency, unlike `modified`. */
+	lastMessageAt?: number;
 	created?: Date;
 	size: number;
 	firstMessage: string;
@@ -170,7 +172,7 @@ function sessionPreview(session: SessionSelectorEntry, forkedFrom: string | unde
 		kv([
 			["Folder", session.cwd ? cwdSpans(session.cwd) : undefined],
 			["Created", created && pickerDate(created)],
-			["Modified", pickerDate(session.modified)],
+			["Modified", pickerDate(sessionActivityAt(session))],
 			["Size", formatBytes(session.size)],
 			["Status", status && [status]],
 			["Forked from", forkedFrom],
@@ -310,8 +312,17 @@ function tokenizeSessionQuery(query: string): string[] {
 	return trimmed ? trimmed.split(/\s+/) : [];
 }
 
+/**
+ * Conversation recency. Lifecycle and title writes bump `modified` without
+ * advancing the conversation, so a session merely opened and exited must not
+ * outrank one that actually continued.
+ */
+function sessionActivityAt(session: SessionSelectorEntry): Date {
+	return new Date(session.lastMessageAt ?? session.modified.getTime());
+}
+
 function compareSessionRecency(a: SessionSelectorEntry, b: SessionSelectorEntry): number {
-	return b.modified.getTime() - a.modified.getTime();
+	return sessionActivityAt(b).getTime() - sessionActivityAt(a).getTime();
 }
 
 const MIN_PURE_FUZZY_TOKEN_SCORE = -20;
@@ -904,7 +915,7 @@ class SessionList<T extends SessionSelectorEntry> implements Component {
 			const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 			// Pins lead the listing (`sortPinnedFirst`), so they get their own group ahead of the days.
 			const groups = visible.map(session =>
-				this.#pinnedIds.has(session.id) ? PINNED_GROUP : sessionDayGroup(session.modified, startOfToday),
+				this.#pinnedIds.has(session.id) ? PINNED_GROUP : sessionDayGroup(sessionActivityAt(session), startOfToday),
 			);
 			for (let i = 0; i < visible.length; i++) {
 				const group = groups[i]!;
@@ -982,14 +993,14 @@ class SessionList<T extends SessionSelectorEntry> implements Component {
 			badges.push({ text: "fork", title: `Forked from “${this.parentLabel(session.parentSessionPath)}”` });
 		}
 		if (session.path === currentPath) badges.push({ text: "current", tone: "accent" });
-		const when = pickerDate(session.modified);
+		const when = pickerDate(sessionActivityAt(session));
 		const detail = this.#showCwd ? (session.cwd ? cwdSpans(session.cwd) : undefined) : title ? message : undefined;
 		const dot = sessionStatusTone(session.status);
 		return {
 			id: session.path,
 			label: title || message || session.id,
 			...(detail ? { detail } : {}),
-			facts: { when: pickerAge(session.modified, now), size: formatBytes(session.size) },
+			facts: { when: pickerAge(sessionActivityAt(session), now), size: formatBytes(session.size) },
 			...(dot ? { dot } : {}),
 			...(this.#pinnedIds.has(session.id) ? { icon: "pin" } : {}),
 			...(badges.length > 0 ? { badges } : {}),
@@ -1077,7 +1088,7 @@ class SessionList<T extends SessionSelectorEntry> implements Component {
 	}
 
 	#describeSession(session: T, currentPath: string | undefined): NativeNode {
-		const date = formatSessionDate(session.modified);
+		const date = formatSessionDate(sessionActivityAt(session));
 		const pinned = this.#pinnedIds.has(session.id);
 		const current = currentPath !== undefined && session.path === currentPath;
 		const tagged = session as NativeSessionInfo;
@@ -1206,7 +1217,7 @@ class SessionList<T extends SessionSelectorEntry> implements Component {
 			// wrapping the whole line.
 			const dim = (s: string) => theme.fg("dim", s);
 			const dot = dim(theme.sep.dot);
-			const modified = formatSessionDate(session.modified);
+			const modified = formatSessionDate(sessionActivityAt(session));
 			let metadata = `  ${dim(modified)} ${dot} ${dim(formatBytes(session.size))}`;
 			if (currentPath !== undefined && session.path === currentPath) {
 				metadata += ` ${dot} ${theme.fg("accent", "current")}`;

@@ -278,9 +278,13 @@ export async function normalizeModelContextImages(
 ): Promise<ImageContent[] | undefined> {
 	if (!images || images.length === 0) return undefined;
 	const excludesWebP = modelLacksWebpSupport(options?.model);
-	const resize: ImageResizeOptions = excludesWebP
-		? { ...MODEL_IMAGE_COMPRESSION, ...options?.resize, excludeWebP: true }
-		: { ...MODEL_IMAGE_COMPRESSION, ...options?.resize };
+	const resize: ImageResizeOptions = {
+		...MODEL_IMAGE_COMPRESSION,
+		...options?.resize,
+		// The compression profile defaults to WebP-free for local STB decoders;
+		// a WebP-capable model keeps WebP unless the caller forces exclusion.
+		excludeWebP: excludesWebP ? true : options?.resize?.excludeWebP,
+	};
 	const normalized: ImageContent[] = [];
 	for (const image of images) {
 		try {
@@ -304,15 +308,21 @@ export async function normalizeModelContextImages(
 }
 
 /**
- * Rewrites historical/resumed WebP blocks in the ephemeral provider request.
- * Persisted session messages remain untouched, while STB-backed local servers
- * never receive a format they cannot decode.
+ * Rewrites every image block in an ephemeral provider request through the
+ * model-boundary compression profile (640px longest edge). Persisted session
+ * messages remain untouched. Historical tool screenshots otherwise keep their
+ * original 1568px form and exceed the image reserve the compaction trigger
+ * prices, so this is the pass that makes `compaction.imageReserveTokens` cover
+ * the images the model actually receives. STB-backed local servers additionally
+ * never receive WebP, and an undecodable WebP becomes an omission note.
  */
 export async function normalizeModelContextMessages(messages: Message[], model: Model | undefined): Promise<Message[]> {
-	if (!modelLacksWebpSupport(model)) return messages;
+	const excludesWebP = modelLacksWebpSupport(model);
 	let output: Message[] | undefined;
 	for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
 		const message = messages[messageIndex]!;
+		// Assistant images are model output; no serializer sends them back as input.
+		if (message.role === "assistant") continue;
 		const hasNativePayload = message.role === "user" || message.role === "developer";
 		const normalizedProviderPayload = hasNativePayload
 			? await normalizeNativeResponsesHistoryPayload(message.providerPayload)
@@ -322,13 +332,25 @@ export async function normalizeModelContextMessages(messages: Message[], model: 
 		if (typeof message.content !== "string") {
 			for (let partIndex = 0; partIndex < message.content.length; partIndex++) {
 				const part = message.content[partIndex]!;
-				if (part.type !== "image" || !isWebPImage(part)) {
+				if (part.type !== "image") {
+					content?.push(part);
+					continue;
+				}
+				// Persisted blocks can carry malformed/missing base64; leave them
+				// untouched so the message identity survives (the provider boundary
+				// already tolerates them, as it did before compression).
+				if (typeof part.data !== "string") {
 					content?.push(part);
 					continue;
 				}
 				content ??= message.content.slice(0, partIndex);
-				const normalized = await memoizedStbImageNormalization(part, undefined);
-				content.push(normalized ?? createUndecodableStbImageOmission());
+				if (excludesWebP && isWebPImage(part)) {
+					const normalized = await memoizedStbImageNormalization(part, MODEL_IMAGE_COMPRESSION);
+					content.push(normalized ?? createUndecodableStbImageOmission());
+					continue;
+				}
+				const normalized = await normalizeModelContextImages([part], { model });
+				content.push(normalized?.[0] ?? part);
 			}
 		}
 		if (!content && !providerPayloadChanged) continue;
