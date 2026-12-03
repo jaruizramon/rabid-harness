@@ -27,7 +27,7 @@ const SNIPPET_CHARS = 140;
 const ragSchema = type({
 	"query?": type("string").describe('topic keywords, e.g. "tokio runtime features" or "sqlx sqlite pool"'),
 	"collection?": type("string").describe(
-		'restrict to one collection: ui, rust, blender, architecture, anatomy, spatial, gamedev, diagrams, qa; default "auto"',
+		'restrict to one collection: ui, rust, blender, architecture, anatomy, spatial, gamedev, diagrams, oldweb, qa; default "auto"',
 	),
 	"source?": type("string").describe('restrict to one source, e.g. "rust-base", "rust-crates", "ui-base"'),
 	"kind?": type("string").describe(

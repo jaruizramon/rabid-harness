@@ -1,7 +1,7 @@
 # rag — summon the local knowledge index
 
 A local, offline FTS5 index (`~/rag`, ~3.2M chunks) of curated recipes plus reference
-material. Collections: `ui`, `rust`, `blender`, `architecture`, `anatomy`, `spatial`, `gamedev`, `diagrams`, `qa`.
+material. Collections: `ui`, `rust`, `blender`, `architecture`, `anatomy`, `spatial`, `gamedev`, `diagrams`, `oldweb`, `qa`.
 
 Use it **before** writing code where the exact names matter — Rust crates and feature flags,
 interface patterns and tokens, Blender bpy calls, architecture dimensions and facade/ornament geometry,
@@ -24,6 +24,9 @@ and replaces a guess that fails a build or a screenshot review.
   catalogue: every shape, field, material, attachment rule and common failure.
 - `rag query="diagram chaining edge overlap orthogonal routing" collection="diagrams"` → 2D
   diagram layout: layered chaining, port/edge routing, crossing minimisation, overlap QA.
+- `rag query="old web fixed width sidebar bevel button 1998" collection="oldweb"` → Web 1.0
+  shells, bevel components and the stable-sizing rules that stop flex/grid text jitter.
+  Also: `rag query="flexbox sidebar resizes when child text changes" collection="oldweb"`.
 - `rag id=3229680` → the full text (and code) of one chunk from the index.
 - `rag` with no query → every collection and its chunk count.
 
