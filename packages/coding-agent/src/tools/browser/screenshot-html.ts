@@ -88,9 +88,22 @@ async function waitForScene(client: CDPSession): Promise<boolean> {
 	const isScene = await evaluateMain(client, "typeof globalThis.__scene3d_start === 'function'");
 	if (isScene === true) {
 		const deadline = Date.now() + SCENE_START_TIMEOUT_MS;
-		while (Date.now() < deadline) {
-			if ((await evaluateMain(client, "globalThis.__scene3d_started === true")) === true) break;
-			await Bun.sleep(50);
+		let started = false;
+		while (!started && Date.now() < deadline) {
+			started = (await evaluateMain(client, "globalThis.__scene3d_started === true")) === true;
+			if (!started) await Bun.sleep(50);
+		}
+		// Capturing anyway would return the page background as a "rendered" preview.
+		if (!started) {
+			const webgl = await evaluateMain(
+				client,
+				"(() => { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); })()",
+			);
+			throw new Error(
+				webgl === false
+					? "the scene did not start: WebGL is unavailable in the headless browser"
+					: `the scene did not start within ${SCENE_START_TIMEOUT_MS / 1000}s`,
+			);
 		}
 	}
 	await evaluateMain(client, RAF_WAIT, true);
@@ -121,6 +134,9 @@ export async function screenshotHtmlFile(
 		const { browser, userDataDir } = await launchHeadlessBrowser({
 			headless: true,
 			viewport: { width, height, deviceScaleFactor: 1 },
+			// Headless Chrome for Testing on a GPU-less path no longer falls back to software
+			// WebGL on its own; without this a three.js page never creates its renderer.
+			args: ["--enable-unsafe-swiftshader"],
 		});
 		try {
 			const page = await browser.newPage();

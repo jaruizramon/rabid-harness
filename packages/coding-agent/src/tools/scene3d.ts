@@ -65,6 +65,9 @@ const Shape = type(
 );
 const Material = type('"stone" | "glass" | "metal" | "window" | "accent"');
 
+const FREE_DESCRIPTION =
+	"part/curve: this piece is its own element of the scene and touches nothing — a hovering platform, a drone, a cloud, a banner strung in mid-air, a distant elevated object. `on` is only for a piece that is physically part of another piece; `free: true` skips that rule and never combines with `on`. A piece whose bottom is at y <= 0.5 needs neither";
+
 /** One entry of a batched `op: "part"` call. Same fields as a single part. */
 const PartSpec = type({
 	tag: type("string").describe("unique tag for this piece"),
@@ -79,6 +82,7 @@ const PartSpec = type({
 	"y?": type("number").describe("bottom-face height"),
 	"z?": type("number").describe("centre z"),
 	"on?": type("string").describe("tag of the part this piece attaches to"),
+	"free?": type("boolean").describe(FREE_DESCRIPTION),
 	"mount?": type('"top" | "bottom" | "left" | "right" | "front" | "back"'),
 	"align?": type('"center" | "bottom"'),
 	"at?": type("number"),
@@ -168,6 +172,7 @@ const scene3dSchema = type({
 		"hex colour (#rrggbb or #rgb), used when material is accent. A 0x-prefixed string is accepted and normalised; anything else is rejected",
 	),
 	"on?": type("string").describe("tag of the part this piece attaches to"),
+	"free?": type("boolean").describe(FREE_DESCRIPTION),
 	"mount?": type('"top" | "bottom" | "left" | "right" | "front" | "back"').describe(
 		"which face of `on` this part attaches to (default top)",
 	),
@@ -354,6 +359,7 @@ const OP_FIELDS: Record<string, ReadonlySet<string>> = {
 		"y",
 		"z",
 		"on",
+		"free",
 		"mount",
 		"align",
 		"at",
@@ -396,6 +402,7 @@ const OP_FIELDS: Record<string, ReadonlySet<string>> = {
 		"d",
 		"material",
 		"color",
+		"free",
 	]),
 	emit: new Set(["op", "path", "preview"]),
 	view: new Set(["op", "tag", "label"]),
@@ -460,6 +467,11 @@ export interface Scene3DPart {
 	readonly textColor?: string;
 	readonly background?: string;
 	readonly host?: string;
+	/**
+	 * An independent element: it deliberately touches nothing, so the attachment
+	 * rule and the renderer's ground fit both skip it.
+	 */
+	readonly free?: boolean;
 	readonly rot?: readonly [number, number, number];
 	readonly x: number;
 	readonly y: number;
@@ -1305,13 +1317,15 @@ function addCurve(state: SceneState, params: Scene3DParams): string {
 			d,
 			material,
 			...(color !== undefined ? { color } : {}),
+			...(params.free === true ? { free: true } : {}),
 			rot: [0, -(90 + theta), 0],
 		});
 	}
 	state.parts.push(...pieces);
 	return (
 		`curve: ${segments} segments of ${length.toFixed(2)} on r=${radius} (${sweep}°), ` +
-		`tags ${tag}_1..${tag}_${segments}`
+		`tags ${tag}_1..${tag}_${segments}` +
+		(params.free === true ? " · free: independent element" : "")
 	);
 }
 
@@ -1363,6 +1377,7 @@ function carveOpening(state: SceneState, params: Scene3DParams): string {
 			material: host.material,
 			...(host.color !== undefined ? { color: host.color } : {}),
 			...(host.host !== undefined ? { host: host.host } : {}),
+			...(host.free ? { free: true } : {}),
 		});
 	};
 
@@ -1405,7 +1420,7 @@ function carveOpening(state: SceneState, params: Scene3DParams): string {
 	// a piece above the ground is held by whatever piece it touches: the wall around
 	// an opening is one structure, not four floating slabs
 	const anchored = pieces.map(piece => {
-		if (piece.host !== undefined || piece.y <= GROUND_EPSILON) return piece;
+		if (piece.host !== undefined || piece.free || piece.y <= GROUND_EPSILON) return piece;
 		const support = pieces.find(other => other !== piece && touches(other, piece));
 		return support ? { ...piece, host: support.tag } : piece;
 	});
@@ -1916,7 +1931,44 @@ function buildBuilding(state: SceneState, params: Scene3DParams): string {
 	if (!placement && state.parts.some(part => part.tag.startsWith("b_"))) {
 		throw new Error("a building already exists; pass tag (and x/z) to add another, or reset");
 	}
-	return placeGroup(state, placement, () => buildBuildingGroup(state, params));
+	const before = state.parts.length;
+	const text = placeGroup(state, placement, () => buildBuildingGroup(state, params));
+	// Anchors the furniture needs, read from the placed parts so a moved building reports
+	// its real tags and coordinates. A model given only "floor levels" re-derived every y by
+	// hand and left the room floating 7-22 cm above its floor.
+	const made = state.parts.slice(before);
+	const storeys = new Map<string, Scene3DPart[]>();
+	for (const part of made) {
+		const match = /(^|_)(b_slab_\d+)(_[a-d])?$/.exec(part.tag);
+		if (match === null) continue;
+		const key = part.tag.slice(0, part.tag.length - (match[3]?.length ?? 0));
+		storeys.set(key, [...(storeys.get(key) ?? []), part]);
+	}
+	const lines = [...storeys.entries()].map(([floor, pieces]) => {
+		const top = (pieces[0]!.y + pieces[0]!.h).toFixed(2);
+		const host =
+			pieces.length === 1
+				? `on:"${floor}"`
+				: `on: the piece under it (${pieces.map(piece => piece.tag).join(", ")}, around the stairwell)`;
+		return `floor ${floor}: top y=${top}; stand furniture with ${host} plus your x/z — y is derived, do not type it`;
+	});
+	const ground = storeys.values().next().value?.[0];
+	if (ground !== undefined && (placement?.rotY ?? 0) === 0) {
+		const wall = (side: string) => made.find(part => part.tag.endsWith(`b_wall_${side}_1`));
+		const g = boxOf(ground);
+		const [n, s, w, e] = [wall("n"), wall("s"), wall("w"), wall("e")];
+		const x0 = w ? boxOf(w).x1 : g.x0;
+		const x1 = e ? boxOf(e).x0 : g.x1;
+		const z0 = n ? boxOf(n).z1 : g.z0;
+		const z1 = s ? boxOf(s).z0 : g.z1;
+		const open = [s ? "" : "south", e ? "" : "east"].filter(Boolean);
+		lines.push(
+			`room interior: x ${x0.toFixed(2)}..${x1.toFixed(2)}, z ${z0.toFixed(2)}..${z1.toFixed(2)}` +
+				(open.length > 0 ? ` (${open.join(" and ")} open: the floor edge is the limit)` : "") +
+				"; keep every footprint inside it",
+		);
+	}
+	return [text, ...lines].join("\n");
 }
 
 function buildBuildingGroup(state: SceneState, params: Scene3DParams): string {
@@ -2159,8 +2211,8 @@ function buildBuildingGroup(state: SceneState, params: Scene3DParams): string {
 
 	const topTag = `b_slab_${storeys}`;
 	if (cutaway) {
+		// only over the walls a cutaway keeps; a south parapet would span the open side in mid-air
 		push("b_parapet_n", 0, level(storeys), -D / 2, W - 0.3, 0.45, 0.3, topTag, "stone");
-		push("b_parapet_s", 0, level(storeys), D / 2, W - 0.3, 0.45, 0.3, topTag, "stone");
 		push("b_parapet_w", -W / 2, level(storeys), 0, 0.3, 0.45, D + 0.3, topTag, "stone");
 	} else if (roof === "gable") {
 		// two slabs meeting at a ridge along X; each is rotated so its inner edge is the ridge
@@ -2250,6 +2302,13 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 	if (state.parts.some(part => part.tag === tag)) throw new Error(`part "${tag}" already exists`);
 	const shape = params.shape ?? "box";
 	const { w, h, d } = partDimensions(shape, params);
+	if (params.free === true && params.on !== undefined) {
+		throw new Error(
+			`"${tag}" is free (an independent element) but names on:"${params.on}" (a physical attachment). ` +
+				"Pick one: drop `on` to place it freely, or drop `free` to attach it.",
+		);
+	}
+	const free = params.free === true;
 	const host = params.on === undefined ? undefined : byTag(state.parts, params.on);
 	const mount = params.mount ?? "top";
 	const at = Math.min(1, Math.max(0, finite(params.at, "at", 0.5)));
@@ -2378,6 +2437,7 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 		material,
 		...(label ? { label } : {}),
 		...(host ? { host: host.tag } : {}),
+		...(free ? { free } : {}),
 		...(topWidth !== undefined ? { topWidth } : {}),
 		...(rot ? { rot } : {}),
 		...(params.color !== undefined ? { color: normalizeColor(params.color) } : {}),
@@ -2422,7 +2482,8 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 	const taperNote = topWidth !== undefined ? ` top=${fmtDim(topWidth)}` : "";
 	return (
 		`${tag}${label ? ` [${label}]` : ""}: ${shape} ${fmtDim(w)}x${fmtDim(h)}x${fmtDim(d)}${taperNote} ` +
-		`at x=${fmtDim(px)} y=${fmtDim(py)} z=${fmtDim(pz)} (y ${fmtDim(py)}..${fmtDim(py + h)})`
+		`at x=${fmtDim(px)} y=${fmtDim(py)} z=${fmtDim(pz)} (y ${fmtDim(py)}..${fmtDim(py + h)})` +
+		(free ? " · free: independent element, attached to nothing by design" : "")
 	);
 }
 
@@ -2966,15 +3027,17 @@ function buildCity(state: SceneState, params: Scene3DParams): string {
 	].join("\n");
 }
 
-/** Every part either rests on the ground or names the part it is attached to. */
+/** Every part rests on the ground, names the part it is attached to, or is declared an independent (`free`) element. */
 function unparentedParts(parts: readonly Scene3DPart[]): string[] {
-	return parts.filter(part => part.host === undefined && part.y > GROUND_EPSILON).map(part => part.tag);
+	return parts.filter(part => part.host === undefined && !part.free && part.y > GROUND_EPSILON).map(part => part.tag);
 }
+
+const FREE_HINT = "if it is a separate element that is meant to touch nothing, pass free:true instead";
 
 /** Actionable attachment hints: name the nearest floor/wall and the exact y to use. */
 function unparentedHints(parts: readonly Scene3DPart[]): string[] {
 	return parts
-		.filter(part => part.host === undefined && part.y > GROUND_EPSILON)
+		.filter(part => part.host === undefined && !part.free && part.y > GROUND_EPSILON)
 		.map(part => {
 			const pb = boxOf(part);
 			const overlapping = parts.filter(other => {
@@ -3001,13 +3064,77 @@ function unparentedHints(parts: readonly Scene3DPart[]): string[] {
 			if (wall !== undefined) {
 				return `${part.tag}: wall ${wall.tag} spans this height; use on:"${wall.tag}", mount:"front"`;
 			}
-			return `${part.tag}: no support; attach with on:"<host>" or move its bottom to y<=${GROUND_EPSILON}`;
+			return `${part.tag}: no support; attach with on:"<host>", move its bottom to y<=${GROUND_EPSILON}, or ${FREE_HINT}`;
 		});
+}
+
+/** A free part whose bottom hovers at most this far above a surface under it was meant to rest on it. */
+const NEAR_MISS = 0.5;
+
+interface Hover {
+	readonly part: Scene3DPart;
+	readonly support: Scene3DPart;
+	readonly gap: number;
+}
+
+/**
+ * Free parts that hover just above a surface they overlap. `free` declares an element that touches
+ * nothing — a drone, a distant object — not a plant pot or a table leg 0.2 m over the floor, which is
+ * what a model produces when it types absolute `y` for every piece and marks them all free to silence
+ * the attachment rule. A part whose bottom sits inside another solid, or that is held beside one
+ * reaching lower (a frame on a wall, a leaf in its pot), is carried, not hovering. Rotated parts are
+ * skipped: their axis-aligned box is not their footprint.
+ */
+function hoveringFree(parts: readonly Scene3DPart[], candidates: readonly Scene3DPart[] = parts): Hover[] {
+	const hovering: Hover[] = [];
+	for (const part of candidates) {
+		if (!part.free || part.rot) continue;
+		const p = boxOf(part);
+		let support: Scene3DPart | undefined;
+		let top = -Infinity;
+		let carried = false;
+		for (const other of parts) {
+			if (other === part || other.host === part.tag) continue;
+			const o = boxOf(other);
+			const overlapsXZ = o.x0 < p.x1 && o.x1 > p.x0 && o.z0 < p.z1 && o.z1 > p.z0;
+			const spansBottom = o.y0 < p.y0 - CONTACT_EPSILON && o.y1 > p.y0 + CONTACT_EPSILON;
+			if (spansBottom && (overlapsXZ || touches(part, other, 0.01))) {
+				carried = true;
+				break;
+			}
+			if (overlapsXZ && o.y1 <= p.y0 + CONTACT_EPSILON && o.y1 > top) {
+				top = o.y1;
+				support = other;
+			}
+		}
+		const gap = p.y0 - top;
+		if (!carried && support !== undefined && gap > CONTACT_EPSILON + 1e-6 && gap <= NEAR_MISS) {
+			hovering.push({ part, support, gap });
+		}
+	}
+	return hovering;
+}
+
+function hoverReport(hovering: readonly Hover[]): string {
+	return (
+		`${hovering.length} free part(s) hover just above a surface; \`free\` is for an element that touches nothing, ` +
+		"not one that was meant to rest on something:\n" +
+		hovering
+			.map(({ part, support, gap }) => {
+				const top = (support.y + support.h).toFixed(2);
+				return `  ${part.tag}: ${gap.toFixed(2)} above ${support.tag} (top y=${top}); use on:"${support.tag}" and omit y and free, or set y=${top}`;
+			})
+			.join("\n")
+	);
 }
 
 export interface SceneProblem {
 	readonly code:
 		| "unparented"
+		| "hovering"
+		| "hanging"
+		| "intersect"
+		| "overhang"
 		| "degenerate"
 		| "occluder"
 		| "below-ground"
@@ -3024,7 +3151,16 @@ export interface SceneProblem {
 	readonly message: string;
 }
 
-function boxOf(part: Scene3DPart) {
+interface Box {
+	readonly x0: number;
+	readonly x1: number;
+	readonly y0: number;
+	readonly y1: number;
+	readonly z0: number;
+	readonly z1: number;
+}
+
+function boxOf(part: Scene3DPart): Box {
 	return {
 		x0: part.x - part.w / 2,
 		x1: part.x + part.w / 2,
@@ -3096,12 +3232,35 @@ function validateScene(parts: readonly Scene3DPart[]): SceneProblem[] {
 		problems.push({
 			code: "unparented",
 			parts: unparented,
-			message: `above y=${GROUND_EPSILON} but attached to nothing`,
+			message: `above y=${GROUND_EPSILON} but attached to nothing; attach with on, or ${FREE_HINT}`,
+		});
+	}
+
+	const hovering = hoveringFree(parts);
+	if (hovering.length > 0) {
+		problems.push({
+			code: "hovering",
+			parts: hovering.map(({ part, support, gap }) => `${part.tag} ${gap.toFixed(2)} above ${support.tag}`),
+			message:
+				"free, but hovers just above a surface it was meant to rest on; attach it with on and omit y and free",
 		});
 	}
 
 	if (parts.length > 0) {
-		const lowest = Math.min(...parts.map(part => part.y));
+		// a free element hovers by design, and so does everything hosted on it; only
+		// parts rooted elsewhere decide whether the scene has a ground
+		const byTagMap = new Map(parts.map(part => [part.tag, part]));
+		const rootedInFree = (part: Scene3DPart): boolean => {
+			const seen = new Set<string>();
+			for (let at: Scene3DPart | undefined = part; at !== undefined && !seen.has(at.tag);) {
+				if (at.free) return true;
+				seen.add(at.tag);
+				at = at.host === undefined ? undefined : byTagMap.get(at.host);
+			}
+			return false;
+		};
+		const supported = parts.filter(part => !rootedInFree(part));
+		const lowest = supported.length > 0 ? Math.min(...supported.map(part => part.y)) : 0;
 		if (lowest > GROUND_EPSILON) {
 			problems.push({
 				code: "no-ground",
@@ -3354,6 +3513,140 @@ function validateScene(parts: readonly Scene3DPart[]): SceneProblem[] {
 				message: `floor extends ${apron.toFixed(1)} m beyond the walls; trim it to a 1–2 m margin`,
 			});
 		}
+	}
+
+	// Pieces of one object share the first tag word (`sofa_arm`, `sofa_frame`; a generator's
+	// `b_wall`, `b_slab`) and are built to overlap; pieces of different objects are not.
+	const objectOf = new Map(parts.map(part => [part.tag, part.tag.split("_")[0]]));
+	const rooms = parts.filter(
+		part => !part.ground && (part.label === "floor slab" || isFloor(part) || /(^|_)slab(_|$)/.test(part.tag)),
+	);
+	if (rooms.length > 0) {
+		// Something inside a room that no chain of contact connects to the ground is
+		// floating there, whatever `free` says: a lamp standing 8 cm above the floor,
+		// a TV above its stand, a pendant under a ceiling that a cutaway removed.
+		const index = new Map(parts.map((part, i) => [part.tag, i]));
+		const root = parts.map((_, i) => i);
+		const find = (i: number): number => {
+			while (root[i] !== i) {
+				root[i] = root[root[i]!]!;
+				i = root[i]!;
+			}
+			return i;
+		};
+		for (let i = 0; i < parts.length; i++) {
+			for (let j = i + 1; j < parts.length; j++) {
+				if (touches(parts[i]!, parts[j]!)) root[find(i)] = find(j);
+			}
+			const host = parts[i]!.host === undefined ? undefined : index.get(parts[i]!.host!);
+			if (host !== undefined) root[find(i)] = find(host);
+		}
+		const anchored = new Set(parts.filter(part => part.y <= GROUND_EPSILON).map(part => find(index.get(part.tag)!)));
+		const lowest = new Map<number, Scene3DPart>();
+		for (const [i, part] of parts.entries()) {
+			const group = find(i);
+			if (anchored.has(group)) continue;
+			const p = boxOf(part);
+			const inRoom = rooms.some(room => {
+				const r = boxOf(room);
+				return r.x0 < p.x1 && r.x1 > p.x0 && r.z0 < p.z1 && r.z1 > p.z0 && p.y0 >= r.y1;
+			});
+			const current = lowest.get(group);
+			if (inRoom && (current === undefined || part.y < current.y)) lowest.set(group, part);
+		}
+		if (lowest.size > 0) {
+			problems.push({
+				code: "hanging",
+				parts: [...lowest.values()].map(part => part.tag),
+				message:
+					"floats in the room: nothing under or beside it reaches the floor, and whatever rests on it floats too; " +
+					"rest it on the surface below (on) or mount it on a wall — a cutaway has no ceiling to hang from",
+			});
+		}
+
+		// Furniture that runs past the edge of the floor it stands on: through a wall
+		// that is not there, or off an open cutaway side.
+		const overhangs: string[] = [];
+		// one line per object: a bookshelf through a wall is one fix, not one per board
+		const overhanging = new Set<string | undefined>();
+		for (const part of parts) {
+			if (rooms.includes(part) || overhanging.has(objectOf.get(part.tag))) continue;
+			const p = boxOf(part);
+			const floor = rooms.filter(room => {
+				const r = boxOf(room);
+				return (
+					objectOf.get(room.tag) !== objectOf.get(part.tag) &&
+					r.x0 < p.x1 &&
+					r.x1 > p.x0 &&
+					r.z0 < p.z1 &&
+					r.z1 > p.z0 &&
+					p.y0 >= r.y1 - CONTACT_EPSILON &&
+					p.y0 <= r.y1 + 1
+				);
+			});
+			if (floor.length === 0) continue;
+			// split slabs share one top: measure against the whole floor at that height
+			const top = Math.max(...floor.map(room => room.y + room.h));
+			const level = unionBounds(rooms.filter(room => Math.abs(room.y + room.h - top) <= 0.02));
+			const beyond = Math.max(level.x0 - p.x0, p.x1 - level.x1, level.z0 - p.z0, p.z1 - level.z1);
+			if (beyond > CONTACT_EPSILON) {
+				overhanging.add(objectOf.get(part.tag));
+				overhangs.push(`${part.tag} ${beyond.toFixed(2)} past ${floor[0]!.tag}`);
+			}
+		}
+		if (overhangs.length > 0) {
+			problems.push({
+				code: "overhang",
+				parts: overhangs.slice(0, 8),
+				message: "runs past the edge of the floor it stands on; move it inside the room",
+			});
+		}
+	}
+
+	// Two different objects passing through each other: a coffee table inside the sofa,
+	// a bookshelf through a wall, a frame across a window. A piece wholly inside another
+	// (books in a shelf) and the 0.02 bury that hides a joint are not collisions.
+	const solids = parts.filter(part => !part.rot && !part.ground);
+	const hostOf = new Map(parts.map(part => [part.tag, part.host]));
+	const carries = (tag: string, other: string): boolean => {
+		const seen = new Set<string>();
+		for (let at = hostOf.get(tag); at !== undefined && !seen.has(at); at = hostOf.get(at)) {
+			if (at === other) return true;
+			seen.add(at);
+		}
+		return false;
+	};
+	const inside = (p: Box, q: Box) =>
+		p.x0 >= q.x0 - 0.01 &&
+		p.x1 <= q.x1 + 0.01 &&
+		p.y0 >= q.y0 - 0.01 &&
+		p.y1 <= q.y1 + 0.01 &&
+		p.z0 >= q.z0 - 0.01 &&
+		p.z1 <= q.z1 + 0.01;
+	const crossings: string[] = [];
+	for (let i = 0; i < solids.length; i++) {
+		const a = solids[i]!;
+		const A = boxOf(a);
+		for (let j = i + 1; j < solids.length; j++) {
+			const b = solids[j]!;
+			if (objectOf.get(a.tag) === objectOf.get(b.tag) || carries(a.tag, b.tag) || carries(b.tag, a.tag)) continue;
+			const B = boxOf(b);
+			const dx = Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0);
+			const dy = Math.min(A.y1, B.y1) - Math.max(A.y0, B.y0);
+			const dz = Math.min(A.z1, B.z1) - Math.max(A.z0, B.z0);
+			if (dx <= 0.03 || dy <= 0.03 || dz <= 0.03) continue;
+			if (inside(A, B) || inside(B, A)) continue;
+			// two walls lapping at a corner share a sliver of their volume; a table in a sofa does not
+			if (dx * dy * dz < Math.min(a.w * a.h * a.d, b.w * b.h * b.d) * 0.05) continue;
+			crossings.push(`${a.tag}/${b.tag}`);
+		}
+	}
+	if (crossings.length > 0) {
+		problems.push({
+			code: "intersect",
+			parts: crossings.slice(0, 8),
+			message: `${crossings.length} pair(s) of different objects pass through each other; move one clear of the other`,
+		});
 	}
 
 	return problems;
@@ -3839,7 +4132,8 @@ function summarise(state: SceneState, filter: string | undefined, labelFilter?: 
 			const named = part.label ? `  [${part.label}]` : "";
 			return (
 				`${part.tag}${named}  ${part.shape}  x=${fmtDim(part.x)} y=${fmtDim(part.y)} z=${fmtDim(part.z)}` +
-				`  w=${fmtDim(part.w)} h=${fmtDim(part.h)} d=${fmtDim(part.d)}  ${part.material}${detail}`
+				`  w=${fmtDim(part.w)} h=${fmtDim(part.h)} d=${fmtDim(part.d)}  ${part.material}${detail}` +
+				(part.free ? "  free" : "")
 			);
 		});
 		if (matches.length > lines.length) lines.push(`… ${matches.length - lines.length} more`);
@@ -3854,7 +4148,9 @@ function summarise(state: SceneState, filter: string | undefined, labelFilter?: 
 		minZ = Infinity,
 		maxZ = -Infinity;
 	let windowGrids = 0;
+	let freeCount = 0;
 	for (const part of state.parts) {
+		if (part.free) freeCount += 1;
 		const kind = partKind(part);
 		counts.set(kind, (counts.get(kind) ?? 0) + 1);
 		if (part.label !== undefined) labelCounts.set(part.label, (labelCounts.get(part.label) ?? 0) + 1);
@@ -3880,6 +4176,7 @@ function summarise(state: SceneState, filter: string | undefined, labelFilter?: 
 			`x ${minX.toFixed(0)}..${maxX.toFixed(0)} y ${minY.toFixed(1)}..${maxY.toFixed(1)} z ${minZ.toFixed(0)}..${maxZ.toFixed(0)}`,
 		`  ${kinds.join(", ")}`,
 		...(labels.length > 0 ? [`  labels: ${labels.join(", ")}`] : []),
+		...(freeCount > 0 ? [`  free (independent, attached to nothing by design): ${freeCount}`] : []),
 		state.lastEmit ? `  last emit: ${state.lastEmit.path} (${state.lastEmit.parts} parts)` : "  not emitted yet",
 		'  view with tag="<prefix>" or label="finger" lists matching parts',
 	].join("\n");
@@ -3930,6 +4227,10 @@ function html(state: SceneState): string {
 		insideEye = [cx, eyeY, fb.z1 + Math.max(1.5, (fb.z1 - fb.z0) * 0.35)];
 		insideTarget = [cx, eyeY - 0.2, cz];
 	}
+	// The ground sits under the lowest part. A scene made only of free elements would
+	// otherwise set it flush under its lowest hovering object, so it gets y = 0 (or the
+	// lowest part, if one dips below).
+	const groundY = state.parts.every(part => part.free) ? bounds.y0 : null;
 	const spanY = bounds.y1 - bounds.y0;
 	const spanXZ = Math.max(bounds.x1 - bounds.x0, bounds.z1 - bounds.z0);
 	const portrait = spanY > 1.45 * spanXZ;
@@ -4381,7 +4682,7 @@ key.shadow.mapSize.set(2048, 2048);
 key.shadow.camera.left = -r * 1.3; key.shadow.camera.right = r * 1.3;
 key.shadow.camera.top = r * 1.3; key.shadow.camera.bottom = -r * 0.4;
 key.shadow.camera.updateProjectionMatrix();
-ground.position.y = bbox.min.y - 0.01;
+ground.position.y = (${groundY === null ? "null" : groundY.toFixed(3)} ?? bbox.min.y) - 0.01;
 // eye computed in TS: guaranteed outside every part, so a large box cannot swallow the camera
 camera.position.set(${eye[0].toFixed(3)}, ${eye[1].toFixed(3)}, ${eye[2].toFixed(3)});
 const target = new THREE.Vector3(c.x, c.y + s.y * 0.03, c.z);
@@ -4614,9 +4915,17 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 				case "figure":
 					text = buildFigure(state, params);
 					break;
-				case "part":
+				case "part": {
+					const before = state.parts.slice();
 					text = addPart(state, params);
+					// checked after the whole batch, so a support placed later in the same batch counts
+					const hovering = hoveringFree(state.parts, state.parts.slice(before.length));
+					if (hovering.length > 0) {
+						state.parts = before;
+						throw new Error(`${hoverReport(hovering)}\n(the batch was rolled back)`);
+					}
 					break;
+				}
 				case "view":
 					text = summarise(state, params.tag, params.label);
 					break;
@@ -4676,10 +4985,13 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 						throw new Error(
 							`${loose.length} part(s) are attached to nothing: ${loose.join(", ")}.\n` +
 								hints.join("\n") +
-								`\nGive each one \`on: "<tag>"\` (attachment derives only the coordinates you omit); ` +
-								`lower to y <= ${GROUND_EPSILON} only when it should sit on the renderer ground.`,
+								`\nEach piece is one of three things: part of another piece (\`on: "<tag>"\`; attachment derives only the coordinates you omit), ` +
+								`resting on the renderer ground (y <= ${GROUND_EPSILON}), or its own element of the scene — ` +
+								`a hovering platform, a drone, a distant object — which takes \`free: true\` and needs no neighbour.`,
 						);
 					}
+					const hovering = hoveringFree(state.parts);
+					if (hovering.length > 0) throw new Error(`refusing to emit — ${hoverReport(hovering)}`);
 					applyLabels(state);
 					const hasSpawn = state.parts.some(part => navAnchorOf(part)?.label === "spawn");
 					const groom = hasSpawn ? groomScene(state) : undefined;

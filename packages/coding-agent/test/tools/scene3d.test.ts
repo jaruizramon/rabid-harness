@@ -358,6 +358,126 @@ describe("scene3d", () => {
 		const bad = await run(tool, { op: "emit", path: "/tmp/should-not-exist.html" });
 		expect(bad.isError).toBe(true);
 		expect(bad.text).toContain("attached to nothing");
+		expect(bad.text).toContain("free: true");
+	});
+
+	it("emits a free element that touches nothing alongside a grounded part", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "house", x: 0, y: 0, z: 0, w: 4, h: 3, d: 4 });
+		const drone = await run(tool, {
+			op: "part",
+			tag: "drone",
+			free: true,
+			shape: "sphere",
+			x: 20,
+			y: 12,
+			z: 5,
+			w: 1,
+		});
+		expect(drone.isError).toBe(false);
+		expect(drone.text).toContain("free");
+		expect((await run(tool, { op: "validate" })).text).not.toContain("unparented");
+
+		const path = `/tmp/scene3d-free-${process.pid}.html`;
+		const emitted = await run(tool, { op: "emit", path });
+		expect(emitted.isError).toBe(false);
+		await Bun.write(path, "");
+	});
+
+	it("rejects free combined with on, and still refuses a raised part that is neither", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "base", x: 0, y: 0, z: 0, w: 2, h: 1, d: 2 });
+		const both = await run(tool, { op: "part", tag: "cap", free: true, on: "base", w: 1, h: 1, d: 1 });
+		expect(both.isError).toBe(true);
+		expect(both.text).toContain("Pick one");
+		expect(both.details?.parts.some(part => part.tag === "cap")).toBe(false);
+
+		await run(tool, { op: "part", tag: "loose", x: 9, y: 5, z: 0, w: 1, h: 1, d: 1 });
+		const emitted = await run(tool, { op: "emit", path: "/tmp/should-not-exist-free.html" });
+		expect(emitted.isError).toBe(true);
+		expect(emitted.text).toContain("loose");
+	});
+
+	it("takes free per entry in a batch and on curve pieces, and a scene of only free elements validates and emits", async () => {
+		const tool = makeTool();
+		const batch = await run(tool, {
+			op: "part",
+			parts: [
+				{ tag: "cloud_a", free: true, shape: "sphere", x: 0, y: 30, z: 0, w: 6 },
+				{ tag: "cloud_b", free: true, shape: "sphere", x: 12, y: 34, z: 3, w: 4 },
+			],
+		});
+		expect(batch.isError).toBe(false);
+		const arc = await run(tool, { op: "curve", tag: "ring", free: true, radius: 10, y: 20, segments: 6, h: 0.2 });
+		expect(arc.isError).toBe(false);
+		expect(arc.details?.parts.filter(part => part.tag.startsWith("ring_") && part.free === true)).toHaveLength(6);
+		const check = await run(tool, { op: "validate" });
+		expect(check.text).not.toContain("unparented");
+		expect(check.text).not.toContain("no-ground");
+
+		const path = `/tmp/scene3d-free-only-${process.pid}.html`;
+		const emitted = await run(tool, { op: "emit", path });
+		expect(emitted.isError).toBe(false);
+		await Bun.write(path, "");
+	});
+
+	it("rejects a free part hovering just above a surface and rolls the batch back", async () => {
+		const tool = makeTool();
+		await run(tool, { op: "part", tag: "floor", x: 0, y: 0, z: 0, w: 5, h: 0.12, d: 4 });
+		const floating = await run(tool, {
+			op: "part",
+			parts: [
+				{ tag: "rug", free: true, x: 0, y: 0.12, z: 0, w: 2, h: 0.02, d: 1.5 },
+				{ tag: "pot", free: true, x: 2, y: 0.34, z: 1, w: 0.3, h: 0.3, d: 0.3 },
+			],
+		});
+		expect(floating.isError).toBe(true);
+		expect(floating.text).toContain('pot: 0.22 above floor (top y=0.12); use on:"floor"');
+		expect(floating.text).not.toContain("rug:");
+		expect(floating.details?.parts.map(part => part.tag)).toEqual(["floor"]);
+
+		const resting = await run(tool, { op: "part", tag: "pot", on: "floor", x: 2, z: 1, w: 0.3, h: 0.3, d: 0.3 });
+		expect(resting.isError).toBe(false);
+		expect(resting.details?.parts.find(part => part.tag === "pot")?.y).toBeCloseTo(0.12, 6);
+		// a free element well clear of any surface is still an independent element
+		const drone = await run(tool, { op: "part", tag: "drone", free: true, x: 0, y: 3, z: 0, w: 0.4, h: 0.2, d: 0.4 });
+		expect(drone.isError).toBe(false);
+	});
+
+	it("flags furniture floating in a room, running off the floor, or passing through another object", async () => {
+		const tool = makeTool();
+		const shell = await run(tool, { op: "building", w: 5, d: 4, storeys: 1, storeyHeight: 3, cutaway: true });
+		expect(shell.text).toContain('top y=0.50; stand furniture with on:"b_slab_1"');
+		await run(tool, {
+			op: "part",
+			parts: [
+				{ tag: "stand", on: "b_slab_1", x: 2, z: 0, w: 1.6, h: 0.5, d: 0.45 },
+				{ tag: "screen", free: true, x: 2, y: 1.6, z: 0, w: 1.2, h: 0.7, d: 0.05 },
+				{ tag: "sofa", on: "b_slab_1", x: -0.5, z: 0.8, w: 2, h: 0.8, d: 0.9 },
+				{ tag: "table", on: "b_slab_1", x: -0.5, z: 0.2, w: 1.2, h: 0.45, d: 0.6 },
+			],
+		});
+		const res = await run(tool, { op: "validate" });
+		expect(res.text).toMatch(/hanging: [^\n]*\(screen\)/);
+		expect(res.text).toMatch(/overhang: [^\n]*stand 0\.31 past b_slab_1/);
+		expect(res.text).toMatch(/intersect: [^\n]*sofa\/table/);
+	});
+
+	it("keeps a cutaway's parapets on the walls it keeps", async () => {
+		const tool = makeTool();
+		const built = await run(tool, { op: "building", w: 5, d: 4, storeys: 1, storeyHeight: 3, cutaway: true });
+		const parts = built.details?.parts ?? [];
+		const walls = parts.filter(part => part.tag.startsWith("b_wall_"));
+		const parapets = parts.filter(part => part.tag.startsWith("b_parapet"));
+		expect(parapets.length).toBeGreaterThan(0);
+		for (const parapet of parapets) {
+			const overWall = walls.some(
+				wall =>
+					Math.abs(wall.x - parapet.x) < (wall.w + parapet.w) / 2 &&
+					Math.abs(wall.z - parapet.z) < (wall.d + parapet.d) / 2,
+			);
+			expect(overWall, parapet.tag).toBe(true);
+		}
 	});
 
 	it("mounts a limb on a side of its host instead of on top", async () => {

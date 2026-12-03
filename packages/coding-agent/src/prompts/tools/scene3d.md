@@ -14,6 +14,26 @@ each one's inner face on the shaft (sunk 0.01 so it joins) and turns it outward,
 tags `<tag>_1..<tag>_N`. A box of `w` x `d` has its **depth `d` radial and its width `w`
 tangential** — read the returned positions instead of computing angles.
 
+**A scene is a set of separate elements, not one connected solid.** Nothing has to touch
+anything else. `on` is for a piece that is *physically part of* another piece (a window in a
+wall, a mast on a roof, a prop on a slab). Two buildings, a lamp across the street, a drone
+above the crowd, a hovering platform and a distant cloud are each their own element: give them
+their own `tag` and coordinates, and no host.
+
+- Bottom at `y <= 0.5` (on the ground): no `on`, no `free`. Just place it.
+- Raised and carried by another piece: `on: "<tag>"`.
+- Raised and carried by nothing (hovering, flying, suspended): `free: true`. It is exempt from the
+  attachment rule, the ground plane ignores it, and `view` lists it as free. `free` and `on`
+  together are rejected: pick one.
+- Furniture and props rest on something: a sofa on the floor slab, a vase on a shelf, a leaf in
+  its pot. Use `on: "<surface>"` with your `x`/`z` and **omit `y`** — the tool sets it to the
+  surface top. A `free` part hovering at most 0.5 above a surface it overlaps is rejected, and the
+  batch rolls back, with the `on` that fixes it.
+
+Never invent a bridging slab, pillar or "support" brush only to make `emit` accept a piece. If the
+piece is meant to stand alone, mark it `free`. Pieces that belong together as one subject (a
+tower, a house, a figure) still use `massing`/`building`/`figure` with a `tag` so they move as a unit.
+
 ## Sequence
 
 | request                               | calls                                                             |
@@ -188,20 +208,29 @@ of calls.
 
 The renderer supplies the ground plane at the lowest part's y. Do not model a `ground` part.
 Anything whose bottom is within 0.5 units of y = 0 is grounded and needs no host. Anything higher
-must be attached with `on`, or `emit` refuses the scene.
+must either be attached with `on` (it is part of that piece) or carry `free: true` (it is its own
+element and touches nothing); otherwise `emit` refuses the scene. `free` parts never set the ground
+plane: it sits under the lowest non-free part, or at y = 0 when every part is free. `curve` also
+takes `free`.
 
 **Attachment repair.** `on` derives the coordinates you omit. If an explicit `x`/`y`/`z` does not
 touch the host, the tool retries the host-derived placement and returns `auto-placed on <host>`;
 read the returned position. A raised floor slab is a host, not the renderer ground: put props on
 `b_slab_1` (or at its top `y`), not at `y=0.45`. `unparented` errors name the nearest floor/wall
-and the exact `y`/`on` to use.
+and the exact `y`/`on` to use; if the piece was never meant to touch anything, the fix is
+`free: true`, not a host.
 
 **Completion contract.** A scene does not exist until `emit` returns
 `wrote N parts to <path>`. That line is the proof: report it and stop. Never tell the user a file
 was written unless a tool returned that line, never report a path you produced yourself, and never
 `ls`/`stat` the path afterwards — a second check cannot change a successful write.
 
-`emit` refuses a scene with **floating parts**. `view` prints a compact state summary (parts by kind,
+`emit` refuses a scene with **unparented parts** — raised pieces that neither name a host nor carry
+`free: true` — or with **hovering** free parts just above a surface. Its warnings also name
+furniture that is **hanging** in a room (nothing under or beside it reaches the floor; a cutaway
+has no ceiling to hang a pendant from), that **overhangs** the floor it stands on, and two
+different objects that **intersect**. The `building` reply gives each floor's top `y`, the slab
+to use as `on`, and the room's interior x/z range: keep footprints inside it. `view` prints a compact state summary (parts by kind,
 bounds, last emit) and `view` with `tag` lists the parts under that prefix; `reset` clears the
 scratchpad.
 `emit` with `preview: true` returns both verification images; if the preview is unavailable it

@@ -26,7 +26,7 @@
 | `slice`    | Turn a box into a wedge ramp: `on`, `side`, `drop` or `angle`.                               |
 | `curve`    | Arc of segments: `segments`, `radius`, `sweep`, `start`, `h`, `d`.                           |
 | `view`     | Compact state report (counts, label counts, bounds, last emit); `tag` or `label` lists matching parts. |
-| `validate` | Structural problems: unparented, degenerate, occluder, sliver, coplanar, duplicate, overlap, slender, floor-apron. |
+| `validate` | Structural problems: unparented, hovering, hanging, overhang, intersect, degenerate, occluder, sliver, coplanar, duplicate, overlap, slender, floor-apron. |
 | `groom`    | Navigation pass: grid the labelled floor, BFS from `spawn`/`mid`/`catwalk`/`courtyard`/`path`, report blocked anchors and the nearest blocker; `from`/`to` test one edge, `radius` clearance, `cell` grid size. |
 | `reset`    | Clear the scratchpad (scene part cap returns to 600).                                        |
 | `emit`     | Write the HTML page: `path`, `preview` (renders eye + aerial screenshots); `L` toggles labels. |
@@ -66,6 +66,41 @@ coordinates miss the host, the tool retries the host-derived placement and repor
 `rotY` from `start`; tags become `<tag>_1..<tag>_N`. Explicit x/z is rejected with `radial`.
 `emit` warns when a path previously held a different part count; use one path per scene and `reset`
 between scenes.
+
+## Separate elements
+
+A scene is a set of elements, not one connected solid. `on` means "physically part of that piece";
+it is not required for anything else. A piece is exactly one of:
+
+| Piece                                   | Needs                                                      |
+| --------------------------------------- | ---------------------------------------------------------- |
+| rests on the ground (`y <= 0.5`)        | nothing                                                    |
+| carried by another piece                | `on: "<tag>"`                                              |
+| carried by nothing (hovering, flying)   | `free: true`                                               |
+
+`free` is accepted by `part` (single and per batch entry) and `curve`. `free` plus `on` is rejected.
+Free parts are skipped by the `unparented` check, and parts hosted on a free part do not count as
+ground for `no-ground`. The page's ground plane stays under the lowest part, except in a scene made
+only of free parts, where it sits at `y = 0` instead of flush under the lowest hovering piece.
+`carve` pieces inherit `free` from their host. `view` marks free parts and counts them. The
+`unparented` error and the `emit` refusal both name `free: true` as one of the fixes.
+
+`free` does not excuse a near miss. A free, unrotated part whose bottom is more than 0.05 and at
+most 0.5 above a surface it overlaps — and that is not held inside or beside a solid reaching
+below its bottom — is `hovering`: the `part` call is rejected and its batch rolled back, and `emit`
+refuses the scene, each with `on:"<surface>"` and the surface top `y`.
+
+Room checks (`emit` warnings, `validate` problems), active when the scene has a floor or slab:
+
+| Code        | Meaning                                                                                       |
+| ----------- | --------------------------------------------------------------------------------------------- |
+| `hanging`   | Above a floor, and no chain of contact or `on` links it to a part within 0.5 of y = 0; names the lowest part of each floating group. |
+| `overhang`  | Stands on a floor (bottom within 1 of its top) and runs more than 0.05 past that floor's edge; one line per object. |
+| `intersect` | Two objects (different first tag word, neither hosting the other, neither inside the other) overlap by more than 0.03 on every axis and 5% of the smaller volume. |
+
+`building` replies with each storey's floor top `y` and the slab (or slab pieces around the
+stairwell) to name in `on`, plus the room's interior x/z range from the inner wall faces; open
+cutaway sides use the floor edge. A cutaway keeps parapets only over the north and west walls.
 
 ## Figures
 
