@@ -33,6 +33,9 @@ packages/natives/npm/
 # OS
 .DS_Store
 
+# Personal skills (may hold personal data)
+/.rabid/skills/
+
 # Runtime state
 /runs/
 /wt/
