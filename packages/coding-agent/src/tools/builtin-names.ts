@@ -13,6 +13,7 @@ export const BUILTIN_TOOL_NAMES = [
 	"debug",
 	"ida",
 	"eval",
+	"python_eval",
 	"github",
 	"glob",
 	"grep",

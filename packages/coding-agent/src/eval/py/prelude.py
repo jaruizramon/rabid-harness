@@ -1190,3 +1190,126 @@ if "__omp_prelude_loaded__" not in globals():
                 return "<budget unavailable>"
 
     budget = _Budget()
+
+
+    class _HotHook:
+        """Re-execute a hook file into this namespace when its source changes."""
+
+        def __init__(self, path):
+            self.path = Path(os.path.expanduser(str(path)))
+            self._applied = None
+            self._rejected = None
+
+        def __call__(self):
+            try:
+                source = self.path.read_text(encoding="utf-8")
+            except OSError as exc:
+                print(f"hotreload: cannot read {self.path}: {exc}")
+                return False
+            if source == self._applied or source == self._rejected:
+                return False
+            try:
+                code = compile(source, str(self.path), "exec")
+            except SyntaxError as exc:
+                self._rejected = source
+                print(
+                    f"hotreload: {self.path.name}:{exc.lineno}: {exc.msg}; "
+                    "keeping the last valid hook"
+                )
+                return False
+            import linecache
+            linecache.cache[str(self.path)] = (
+                len(source),
+                None,
+                source.splitlines(keepends=True),
+                str(self.path),
+            )
+            try:
+                exec(code, globals())
+            except Exception as exc:
+                # Non-critical by design: a bad edit must not end the run.
+                self._rejected = source
+                print(f"hotreload: hook raised {type(exc).__name__}: {exc}")
+                return False
+            self._applied = source
+            self._rejected = None
+            print(f"hotreload: applied {self.path.name}")
+            return True
+
+
+    def hotreload(path):
+        """Return a callable that re-executes ``path`` into this namespace on change.
+
+        Call it once per loop iteration. An unchanged file costs one read; a
+        changed one is compiled and executed in place, so a running crawl picks
+        up the edit without a restart. Syntax and runtime errors are printed and
+        the last valid hook keeps running; the same broken source is not retried.
+        """
+        return _HotHook(path)
+
+
+    _LIVE_REQUEST = "__omp_live_request__"
+    _LIVE_RESULT = "__omp_live_result__"
+
+
+    def live_eval():
+        """Execute the agent's pending code string in this namespace.
+
+        Call once per loop iteration. Non-blocking: consumes at most one
+        request, returns True when it ran code, False when there was nothing
+        to run. Output, the value of a trailing expression, and any traceback
+        are published in ``__omp_live_result__`` for the waiting tool call, so
+        the agent can read what its edit did before writing the next one.
+        """
+        import ast, contextlib, io, traceback
+
+        request = globals().get(_LIVE_REQUEST)
+        if not isinstance(request, dict):
+            return False
+        request_id = request.get("id")
+        code = request.get("code")
+        if not isinstance(request_id, str) or not isinstance(code, str):
+            return False
+
+        started = time.time()
+        captured = io.StringIO()
+        error = None
+        own_file = live_eval.__code__.co_filename
+        try:
+            module = ast.parse(code, "<agent>")
+            expression = None
+            compiled = None
+            if len(module.body) == 1 and isinstance(module.body[0], ast.Expr):
+                expression = compile(ast.Expression(module.body[0].value), "<agent>", "eval")
+            else:
+                compiled = compile(module, "<agent>", "exec")
+            with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+                if expression is not None:
+                    value = eval(expression, globals())
+                    if value is not None:
+                        print(repr(value))
+                else:
+                    exec(compiled, globals())
+        except BaseException as exc:  # noqa: BLE001 - the agent must see this edit fail
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            formatted = traceback.TracebackException.from_exception(exc)
+            frames = [frame for frame in formatted.stack if frame.filename != own_file]
+            if frames:
+                formatted.stack = traceback.StackSummary.from_list(frames)
+            error = "".join(formatted.format()).strip()
+
+        globals()[_LIVE_RESULT] = {
+            "id": request_id,
+            "output": captured.getvalue(),
+            "error": error,
+            "durationMs": round((time.time() - started) * 1000),
+        }
+        # Clear only the request we consumed: the host may have queued the next
+        # one while this code was running.
+        if globals().get(_LIVE_REQUEST) is request:
+            globals()[_LIVE_REQUEST] = None
+        return True
+
+    # Names the prelude owns; the host hides them when listing the user's console state.
+    __omp_prelude_names__ = frozenset(globals())

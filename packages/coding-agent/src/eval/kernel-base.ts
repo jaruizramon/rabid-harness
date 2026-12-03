@@ -97,7 +97,10 @@ export type FrameType =
 	| "error"
 	| "done"
 	| "shadow_snapshot"
-	| "shadow_plan";
+	| "shadow_plan"
+	| "bindings_set"
+	| "bindings"
+	| "bindings_names";
 
 export interface Frame {
 	type: FrameType;
@@ -113,6 +116,10 @@ export interface Frame {
 	barrier?: ShadowBarrier | null;
 	executionCount?: number;
 	cancelled?: boolean;
+	applied?: string[];
+	ignored?: string[];
+	missing?: string[];
+	names?: string[];
 	eligible?: boolean;
 	reason?: string;
 	revision?: number;

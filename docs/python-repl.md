@@ -63,6 +63,9 @@ Host → runner:
 
 ```jsonc
 {"id": "<reqId>", "code": "<source>", "silent": false, "storeHistory": true, "cwd": "<optional>", "filename": "<optional source path>", "env": {"KEY": "VAL"}}
+{"type": "set", "id": "<reqId>", "bindings": {"NAME": <json value>}}
+{"type": "get", "id": "<reqId>", "names": ["NAME", "..."]}
+{"type": "names", "id": "<reqId>"}
 {"type": "exit"}
 ```
 
@@ -76,7 +79,12 @@ Runner → host:
 {"type": "result",   "id": "<reqId>", "bundle": {<mime>: <value>}}
 {"type": "error",    "id": "<reqId>", "ename": "...", "evalue": "...", "traceback": ["..."]}
 {"type": "done",     "id": "<reqId>", "status": "ok"|"error", "executionCount": N, "cancelled": false}
+{"type": "bindings_set", "id": "<reqId>", "applied": ["NAME"], "ignored": ["bad-name"]}
+{"type": "bindings",     "id": "<reqId>", "values": {"NAME": <json value>}, "missing": ["nope"]}
+{"type": "bindings_names", "id": "<reqId>", "names": ["NAME", "..."]}
 ```
+
+`set` and `get` are served on the POSIX stdin reader thread, not on the event loop, so they are answered while a cell (including a synchronous Selenium loop) is executing. The running loop sees a replaced global on its next read; a value mutated concurrently is reported as JSON or as its `repr`. On Windows the runner reads requests serially (see `_serve_windows`), so these frames are only served between cells.
 
 Status events the prelude emits (e.g. `_emit_status("find", count=…)`) ship inside display bundles under `application/x-rabid-status` so the existing TUI status renderer keeps working.
 
@@ -96,6 +104,7 @@ The runner's source transformer rewrites IPython-style magics to plain Python ca
 | `%who` / `%whos`                  | List user-namespace names.                                                                                                                                  |
 | `%reset`                          | Clear user globals and restore the runner's display/magic builtins, not the host prelude. Prefer tool input `reset: true` for a fully initialized fresh kernel. |
 | `%load <path>`                    | Execute a quoted file path in the retained namespace with top-level await and filename-aware tracebacks; does not echo source. A standalone `%load` cell is read by the host instead (supports `local://`). |
+| `%patch <path> [name ...]`        | Re-execute the named top-level blocks (definitions, classes, assignments, imports) in the retained namespace; with no names, only definitions whose source changed since the last `%patch`. Keeps every other global; raises `PatchError` for unknown names. |
 | `%run <path>`                     | `runpy.run_path` and merge globals back.                                                                                                                    |
 | `%%bash`                          | Run the cell body via `bash`. The only registered shell cell magic — `%%sh` does not exist, and unregistered names raise `Cell magic function '%%<name>' not found`. |
 | `%%capture [name]`                | Run body with stdout/stderr captured into `name`.                                                                                                           |
@@ -159,7 +168,7 @@ The backend settings `eval.py` / `eval.js` default to `true`. Optional boolean e
 
 The tool's session-scoped schema lists only enabled runtimes. If Python preflight fails while another runtime is enabled, `eval` remains available for that runtime and a `py` call reports a Python-backend availability error with enabled alternatives.
 
-Python prelude helpers include `agent(prompt, *, agent=None, label=None, schema=None, schema_mode=None, isolated=None, apply=None, merge=None, tools=None)`, which registers a background subagent job and returns an `AgentHandle` (`.id`, `.handle` = `agent://<id>`, `.status`, `.done()`, `.wait(timeout=None)`, `.send()`, `.cancel()`, `.output()`, awaitable). `completion(...)` likewise returns a `CompletionHandle`. `wait(handles, timeout=None, raise_errors=True)` barriers over handles in input order. `workpool(...)` returns a `WorkPool` (`push`, `status`, `peek`, `close`); its name is the aggregate async-job id; results auto-deliver, and the zero-argument `wait` tool blocks only when nothing else remains to do. `tool.<name>(args)` is a coroutine (`await tool.read({...})`); `@tool` registers a kernel-local function as a tool for subagents (schema inferred from type hints) when `eval.tools.enabled` is on.
+Python prelude helpers include `agent(prompt, *, agent=None, label=None, schema=None, schema_mode=None, isolated=None, apply=None, merge=None, tools=None)`, which registers a background subagent job and returns an `AgentHandle` (`.id`, `.handle` = `agent://<id>`, `.status`, `.done()`, `.wait(timeout=None)`, `.send()`, `.cancel()`, `.output()`, awaitable). `completion(...)` likewise returns a `CompletionHandle`. `wait(handles, timeout=None, raise_errors=True)` barriers over handles in input order. `workpool(...)` returns a `WorkPool` (`push`, `status`, `peek`, `close`); its name is the aggregate async-job id; results auto-deliver, and the zero-argument `wait` tool blocks only when nothing else remains to do. `tool.<name>(args)` is a coroutine (`await tool.read({...})`); `@tool` registers a kernel-local function as a tool for subagents (schema inferred from type hints) when `eval.tools.enabled` is on. `hotreload(path)` returns a per-iteration callable that re-executes a changed hook file into the user namespace with file-accurate tracebacks; a syntax or runtime error prints, keeps the last valid source, and does not raise into the loop. `live_eval()` executes the code string queued in `__omp_live_request__` (by the `python_eval` `live` field) inside the running namespace and publishes stdout, a trailing expression value, and any traceback in `__omp_live_result__`; it is non-blocking and meant to be called once per loop iteration.
 
 The runner accepts a `{"type": "tool", "id", "op": "describe"|"call", ...}` request alongside cell requests. It is served on a dedicated daemon thread (POSIX; between cells on Windows) against the kernel's `__omp_tools__` registry, replies with an `application/json` display bundle (`{ok, tools, missing}` or `{ok, value}`), and reports a raising tool as an `error` frame without touching the running cell. See [Eval tool](./tools/eval.md) for the caller-facing contract.
 

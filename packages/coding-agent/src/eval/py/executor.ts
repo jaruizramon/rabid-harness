@@ -524,6 +524,50 @@ export async function callPythonTool(
 	return { ok: true, value: envelope.value };
 }
 
+/** Kernel identity for live binding access (already namespaced by the backend). */
+export interface PythonBindingIdentity {
+	cwd: string;
+	sessionId: string;
+	interpreter?: string;
+	kernelOwnerId?: string;
+}
+
+/**
+ * Write globals into a retained kernel without executing a cell. Used by tools
+ * that supervise a long run: the agent can change the value the running loop
+ * reads while the kernel is busy.
+ */
+export async function setPythonBindings(
+	identity: PythonBindingIdentity,
+	bindings: Record<string, unknown>,
+	timeoutMs?: number,
+): Promise<{ applied: string[]; ignored: string[] }> {
+	const cwd = normalizeKernelSessionCwd(identity.cwd);
+	const kernel = sessionRegistry.peekLiveKernel(cwd, { ...identity, cwd });
+	if (!kernel) throw new EvalKernelNotRunningError("Python");
+	return await kernel.setBindings(bindings, { timeoutMs });
+}
+
+/** List the console's user-visible globals from a retained kernel. */
+export async function listPythonBindings(identity: PythonBindingIdentity, timeoutMs?: number): Promise<string[]> {
+	const cwd = normalizeKernelSessionCwd(identity.cwd);
+	const kernel = sessionRegistry.peekLiveKernel(cwd, { ...identity, cwd });
+	if (!kernel) throw new EvalKernelNotRunningError("Python");
+	return await kernel.listBindings({ timeoutMs });
+}
+
+/** Read JSON-safe globals from a retained kernel while a cell continues. */
+export async function readPythonBindings(
+	identity: PythonBindingIdentity,
+	names: readonly string[],
+	timeoutMs?: number,
+): Promise<{ values: Record<string, unknown>; missing: string[] }> {
+	const cwd = normalizeKernelSessionCwd(identity.cwd);
+	const kernel = sessionRegistry.peekLiveKernel(cwd, { ...identity, cwd });
+	if (!kernel) throw new EvalKernelNotRunningError("Python");
+	return await kernel.getBindings(names, { timeoutMs });
+}
+
 export async function disposeAllKernelSessions(): Promise<void> {
 	await sessionRegistry.disposeAll();
 }

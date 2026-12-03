@@ -47,6 +47,9 @@ const TRACE_IPC = $flag("RABID_PYTHON_IPC_TRACE");
 
 const SHUTDOWN_GRACE_MS = 1_000;
 const STARTUP_TIMEOUT_MS = 10_000;
+// Control frames that mutate/read a live namespace are cheap; a longer wait only
+// hides a wedged kernel holding the GIL.
+const BINDINGS_TIMEOUT_MS = 5_000;
 // How long to wait after SIGINT for the runner to emit `done`. If the cell is
 // stuck in code that ignores Python signals (e.g. a C extension holding the
 // GIL), we escalate to a full subprocess shutdown so the host queue unblocks
@@ -67,6 +70,8 @@ const PYTHON_RESERVED_PRELUDE_EXPORTS: Record<string, true> = {
 	budget: true,
 	completion: true,
 	display: true,
+	hotreload: true,
+	live_eval: true,
 	env: true,
 	judge: true,
 	judge_batch: true,
@@ -203,6 +208,68 @@ export class PythonKernel extends BaseKernel<PythonKernelExecuteOptions> {
 	async invokeTool(request: PythonToolRequest, options?: KernelExecuteOptions): Promise<KernelExecuteResult> {
 		const id = options?.id ?? Snowflake.next();
 		return await this.submitRequest(id, JSON.stringify({ type: "tool", id, ...request }), options);
+	}
+
+	/**
+	 * Replace globals in the live namespace without running a cell. Served on
+	 * the runner's stdin thread, so it lands while a long synchronous cell (a
+	 * crawl loop) is executing; the loop sees the new value next iteration.
+	 */
+	async setBindings(
+		bindings: Record<string, unknown>,
+		options?: { timeoutMs?: number },
+	): Promise<{ applied: string[]; ignored: string[] }> {
+		const id = Snowflake.next();
+		const frame = await this.requestControl(
+			JSON.stringify({ type: "set", id, bindings }),
+			id,
+			options?.timeoutMs ?? BINDINGS_TIMEOUT_MS,
+		);
+		if (frame.type !== "bindings_set") {
+			throw new Error("Python kernel returned an invalid bindings response");
+		}
+		return {
+			applied: Array.isArray(frame.applied) ? frame.applied : [],
+			ignored: Array.isArray(frame.ignored) ? frame.ignored : [],
+		};
+	}
+
+	/** Read JSON-safe globals from the live namespace while a cell continues. */
+	async getBindings(
+		names: readonly string[],
+		options?: { timeoutMs?: number },
+	): Promise<{ values: Record<string, unknown>; missing: string[] }> {
+		const id = Snowflake.next();
+		const frame = await this.requestControl(
+			JSON.stringify({ type: "get", id, names }),
+			id,
+			options?.timeoutMs ?? BINDINGS_TIMEOUT_MS,
+		);
+		if (frame.type !== "bindings") {
+			throw new Error("Python kernel returned an invalid bindings response");
+		}
+		const raw = frame.values;
+		const values = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+		return {
+			values,
+			missing: Array.isArray(frame.missing)
+				? frame.missing.filter((name): name is string => typeof name === "string")
+				: [],
+		};
+	}
+
+	/** List the console's user-visible globals, without their values or prelude helpers. */
+	async listBindings(options?: { timeoutMs?: number }): Promise<string[]> {
+		const id = Snowflake.next();
+		const frame = await this.requestControl(
+			JSON.stringify({ type: "names", id }),
+			id,
+			options?.timeoutMs ?? BINDINGS_TIMEOUT_MS,
+		);
+		if (frame.type !== "bindings_names") {
+			throw new Error("Python kernel returned an invalid bindings response");
+		}
+		return Array.isArray(frame.names) ? frame.names : [];
 	}
 
 	/** Synchronize enabled capability snippets before the next user cell. */

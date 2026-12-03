@@ -23,6 +23,22 @@ export interface PreparedEvalSource {
 }
 
 /**
+ * Resolve a user-supplied script path the way `%load` does: internal URLs are
+ * mapped to their local file, remote URLs are rejected, and everything else is
+ * resolved against the session cwd with read-tool path conventions.
+ */
+export async function resolveEvalScriptPath(file: string, session: ToolSession, signal?: AbortSignal): Promise<string> {
+	const router = InternalUrlRouter.instance();
+	if (router.canHandle(file)) {
+		return await router.requireLocal(file, "load", sessionResolveContext(session, { signal }));
+	}
+	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(file) && !file.startsWith("file://")) {
+		throw new ToolError("Eval scripts must be local. Download and inspect remote scripts before executing them.");
+	}
+	return await resolveReadPathAsync(file, session.cwd);
+}
+
+/**
  * Resolve standalone percent commands without downloads, execution, or source
  * echo. Python only intercepts `%load` (for internal URL paths); its `%pip`
  * runs through the runner's own magic in the kernel's interpreter.
@@ -65,16 +81,7 @@ export async function prepareEvalSource(
 	}
 	const [file] = args;
 	if (args.length !== 1 || !file) throw new ToolError("Usage: %load <script path>. Quote paths containing spaces.");
-	let filename: string;
-	const router = InternalUrlRouter.instance();
-	if (router.canHandle(file)) {
-		filename = await router.requireLocal(file, "load", sessionResolveContext(session, { signal }));
-	} else {
-		if (/^[a-z][a-z0-9+.-]*:\/\//i.test(file) && !file.startsWith("file://")) {
-			throw new ToolError("Eval scripts must be local. Download and inspect remote scripts before executing them.");
-		}
-		filename = await resolveReadPathAsync(file, session.cwd);
-	}
+	const filename = await resolveEvalScriptPath(file, session, signal);
 	let code: string;
 	try {
 		code = await Bun.file(filename).text();

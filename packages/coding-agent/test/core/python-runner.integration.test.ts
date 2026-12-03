@@ -566,6 +566,92 @@ describe.skipIf(!SHOULD_RUN)("python runner subprocess", () => {
 		}
 	});
 
+	it("writes and reads namespace bindings while a synchronous cell is running", async () => {
+		using tempDir = TempDir.createSync("@python-runner-bindings-");
+		const kernel = await PythonKernel.start({ cwd: tempDir.path() });
+		try {
+			const cell = executePythonWithKernel(
+				kernel,
+				[
+					"import time",
+					"STEP = 'a'",
+					"seen = []",
+					"for _ in range(15):",
+					"    seen.append(STEP)",
+					"    time.sleep(0.1)",
+					"print('done', seen.count('a'), seen.count('b'), STEP)",
+				].join("\n"),
+			);
+			await new Promise(resolve => setTimeout(resolve, 350));
+			const written = await kernel.setBindings({ STEP: "b", "not-an-identifier": 1 });
+			expect(written.applied).toEqual(["STEP"]);
+			expect(written.ignored).toEqual(["not-an-identifier"]);
+
+			const read = await kernel.getBindings(["STEP", "seen", "missing_name"]);
+			expect(read.values.STEP).toBe("b");
+			expect(Array.isArray(read.values.seen)).toBe(true);
+			expect(read.missing).toEqual(["missing_name"]);
+
+			const names = await kernel.listBindings();
+			expect(names).toContain("STEP");
+			expect(names).toContain("seen");
+			expect(names).not.toContain("display");
+			expect(names).not.toContain("live_eval");
+
+			const result = await cell;
+			expect(result.exitCode).toBe(0);
+			expect(result.output).toMatch(/done \d+ [1-9]\d* b/);
+		} finally {
+			await kernel.shutdown();
+		}
+	});
+
+	it("hotreload re-applies a changed hook and keeps the last valid one", async () => {
+		using tempDir = TempDir.createSync("@python-runner-hotreload-");
+		const hook = path.join(tempDir.path(), "hook.py");
+		await Bun.write(hook, "def parse(x):\n    return x.upper()\n");
+		const kernel = await PythonKernel.start({ cwd: tempDir.path() });
+		try {
+			const first = await executePythonWithKernel(
+				kernel,
+				[`hook = hotreload(${JSON.stringify(hook)})`, "print('first', hook())", "print(parse('a'))"].join("\n"),
+			);
+			expect(first.exitCode).toBe(0);
+			expect(first.output).toContain("hotreload: applied hook.py");
+			expect(first.output).toContain("first True");
+			expect(first.output).toContain("A");
+
+			const unchanged = await executePythonWithKernel(kernel, "print('second', hook())");
+			expect(unchanged.output).toContain("second False");
+
+			await Bun.write(hook, "def parse(x):\n    return f'<{x}>'\n");
+			const changed = await executePythonWithKernel(
+				kernel,
+				["print('third', hook())", "print(parse('a'))"].join("\n"),
+			);
+			expect(changed.output).toContain("third True");
+			expect(changed.output).toContain("<a>");
+
+			// A bad edit must not kill the run: the previous parse() stays bound.
+			await Bun.write(hook, "def parse(x):\n    return f'<{x'\n");
+			const broken = await executePythonWithKernel(
+				kernel,
+				["print('fourth', hook())", "print(parse('a'))"].join("\n"),
+			);
+			expect(broken.exitCode).toBe(0);
+			expect(broken.output).toContain("keeping the last valid hook");
+			expect(broken.output).toContain("fourth False");
+			expect(broken.output).toContain("<a>");
+
+			// The same rejected source is not retried on every iteration.
+			const retried = await executePythonWithKernel(kernel, "print('fifth', hook())");
+			expect(retried.output).toContain("fifth False");
+			expect(retried.output).not.toContain("hotreload:");
+		} finally {
+			await kernel.shutdown();
+		}
+	});
+
 	it("translates %pwd magic to the user namespace", async () => {
 		using tempDir = TempDir.createSync("@python-runner-magic-");
 		const kernel = await PythonKernel.start({ cwd: tempDir.path() });

@@ -273,6 +273,13 @@ export function getEvalToolDescription(options: EvalToolDescriptionOptions = {})
 
 export interface EvalToolOptions {
 	proxyExecutor?: EvalProxyExecutor;
+	/**
+	 * Override the session's `eval.autoBackground.enabled` for this tool
+	 * instance. Long-run supervisor tools (e.g. `python_eval`) use it so a run
+	 * returns control instead of blocking the turn; a short `thresholdMs` keeps
+	 * quick cells foreground.
+	 */
+	autoBackground?: { enabled: boolean; thresholdMs?: number };
 }
 
 interface ResolvedBackend {
@@ -459,6 +466,7 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		},
 	};
 	readonly #proxyExecutor?: EvalProxyExecutor;
+	readonly #autoBackground?: EvalToolOptions["autoBackground"];
 
 	#paramsKey?: string;
 	#cachedParams?: typeof evalSchema;
@@ -478,6 +486,7 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		options?: EvalToolOptions,
 	) {
 		this.#proxyExecutor = options?.proxyExecutor;
+		this.#autoBackground = options?.autoBackground;
 	}
 
 	async execute(
@@ -580,11 +589,15 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		const autoBgManager = session.asyncJobManager;
 		// At the running-job cap, fall through to direct foreground execution
 		// instead of failing every eval call until a slot frees up.
-		if (!cfgEvalAutoBackgroundEnabled.get(session.settings) || !autoBgManager || autoBgManager.atCapacity) {
+		const autoBgEnabled = this.#autoBackground?.enabled ?? cfgEvalAutoBackgroundEnabled.get(session.settings);
+		if (!autoBgEnabled || !autoBgManager || autoBgManager.atCapacity) {
 			return await run(signal, emitToolUpdate);
 		}
 
-		const thresholdMs = Math.max(0, Math.floor(cfgEvalAutoBackgroundThresholdMs.get(session.settings)));
+		const thresholdMs = Math.max(
+			0,
+			Math.floor(this.#autoBackground?.thresholdMs ?? cfgEvalAutoBackgroundThresholdMs.get(session.settings)),
+		);
 		// The wait budget mirrors #runCells' clamped cell timeout. The cell budget
 		// is runtime work (it pauses across agent()/tool bridge calls), so a cell
 		// can legitimately outlive it in wall time — exactly the case

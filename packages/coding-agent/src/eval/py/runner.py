@@ -212,6 +212,9 @@ class _RunnerState:
         # processes inheriting stdout). With overlapping requests the most
         # recently started one wins — strictly better than dropping the bytes.
         self.capture_rid: str | None = None
+        # Per-file block digests recorded by `%patch`, so a nameless patch
+        # re-executes only definitions whose source changed since the last one.
+        self.patch_digests: dict[str, dict[str, str]] = {}
 
 
 _CURRENT_RID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -1447,6 +1450,7 @@ def _magic_reset(_args: str) -> None:
         {"__name__": "__main__", "__doc__": None, "__builtins__": builtins}
     )
     _install_builtins(_STATE.user_ns)
+    _STATE.patch_digests.clear()
     _emit_status("reset")
 
 
@@ -1464,6 +1468,9 @@ async def _magic_load(args: str) -> None:
         transform_cell(source), _STATE.user_ns,
         filename=str(path), linecache_source=source,
     )
+    # The file is now the baseline for `%patch`: a later nameless patch runs
+    # only the definitions edited since this load.
+    _record_block_digests(str(path), source)
 
 
 @line_magic("run")
@@ -1482,6 +1489,179 @@ def _magic_run(args: str) -> None:
         if name.startswith("__"):
             continue
         _STATE.user_ns[name] = value
+
+
+# ---------------------------------------------------------------------------
+# Live patching (`%patch`)
+#
+# `%load` and `%run` re-execute a whole file, so fixing one function mid-crawl
+# throws away everything the previous run accumulated. `%patch` re-executes the
+# named top-level bindings in the retained namespace instead: every other global
+# (results, sessions, caches) keeps its value, which is what makes a long script
+# patchable without a relaunch.
+# ---------------------------------------------------------------------------
+
+
+class PatchError(Exception):
+    """A `%patch` request the caller can fix without an internal traceback."""
+
+
+def _plain_target_names(target: ast.expr) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Starred):
+        return _plain_target_names(target.value)
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: list[str] = []
+        for element in target.elts:
+            names.extend(_plain_target_names(element))
+        return names
+    return []
+
+
+def _top_level_binding_names(node: ast.stmt) -> list[str]:
+    """Names a top-level statement binds directly in the module namespace."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [node.name]
+    if isinstance(node, ast.Assign):
+        names: list[str] = []
+        for target in node.targets:
+            names.extend(_plain_target_names(target))
+        return names
+    if isinstance(node, ast.AnnAssign):
+        return _plain_target_names(node.target)
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        names: list[str] = []
+        for alias in node.names:
+            if alias.asname:
+                names.append(alias.asname)
+            elif alias.name != "*":
+                names.append(alias.name.split(".")[0])
+        return names
+    return []
+
+
+def _block_span(node: ast.stmt) -> tuple[int, int]:
+    """1-based inclusive line span, including decorators."""
+    decorators = getattr(node, "decorator_list", ())
+    start = min([node.lineno, *[decorator.lineno for decorator in decorators]])
+    return start, getattr(node, "end_lineno", None) or node.lineno
+
+
+def _block_text(lines: list[str], node: ast.stmt) -> str:
+    start, end = _block_span(node)
+    return "".join(lines[start - 1 : end])
+
+
+def _block_digest(lines: list[str], node: ast.stmt) -> str:
+    return hashlib.sha1(_block_text(lines, node).encode("utf-8")).hexdigest()
+
+
+def _is_definition(node: ast.stmt) -> bool:
+    return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+
+
+def _record_block_digests(filename: str, source: str) -> None:
+    """Baseline a loaded file's top-level definitions for later nameless patches."""
+    try:
+        tree = ast.parse(source, filename)
+    except SyntaxError:
+        return
+    lines = source.splitlines(keepends=True)
+    digests: dict[str, str] = {}
+    for node in tree.body:
+        if not _is_definition(node):
+            continue
+        for name in _top_level_binding_names(node):
+            digests[name] = _block_digest(lines, node)
+    _STATE.patch_digests[filename] = digests
+
+
+def _patch_file(path: Path, requested: list[str]) -> str:
+    filename = str(path)
+    try:
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename)
+    except OSError as exc:
+        raise PatchError(f"Cannot read {filename}: {exc}") from exc
+    except SyntaxError as exc:
+        raise PatchError(f"{filename} does not parse: {exc.msg} (line {exc.lineno})") from exc
+
+    lines = source.splitlines(keepends=True)
+    blocks: dict[str, ast.stmt] = {}
+    for node in tree.body:
+        for name in _top_level_binding_names(node):
+            # A later definition wins, exactly as sequential module execution.
+            blocks[name] = node
+
+    if requested:
+        unknown = sorted({name for name in requested if name not in blocks})
+        if unknown:
+            available = ", ".join(sorted(blocks)) or "(none)"
+            listed = ", ".join(repr(name) for name in unknown)
+            raise PatchError(f"No top-level block {listed} in {filename}. Available: {available}")
+        targets = [blocks[name] for name in dict.fromkeys(requested)]
+        unchanged: list[str] = []
+    else:
+        recorded = _STATE.patch_digests.get(filename, {})
+        targets = []
+        unchanged = []
+        for name, node in blocks.items():
+            if not _is_definition(node):
+                continue
+            if recorded.get(name) == _block_digest(lines, node):
+                unchanged.append(name)
+            else:
+                targets.append(node)
+
+    # Execute in file order: a patched block may depend on an earlier one.
+    targets = sorted({id(node): node for node in targets}.values(), key=lambda node: node.lineno)
+    patched: list[str] = []
+    if targets:
+        # `__file__` and sys.path must describe the patched module, not whichever
+        # file was loaded last, so relative paths and tracebacks stay correct.
+        _prepare_file_source(source, _STATE.user_ns, filename, source)
+        for node in targets:
+            start, _end = _block_span(node)
+            # Leading newlines keep compiled line numbers identical to the file's.
+            segment = "\n" * (start - 1) + _block_text(lines, node)
+            code = compile(segment, filename, "exec", flags=_TLA_FLAG)
+            _run_compiled_sync(code, _STATE.user_ns, want_value=False)
+            for name in _top_level_binding_names(node):
+                if name not in patched:
+                    patched.append(name)
+
+    digests = _STATE.patch_digests.setdefault(filename, {})
+    if requested:
+        for name in patched:
+            digests[name] = _block_digest(lines, blocks[name])
+    else:
+        for name, node in blocks.items():
+            if _is_definition(node):
+                digests[name] = _block_digest(lines, node)
+
+    summary = f"patched: {', '.join(patched) if patched else 'none'}"
+    if unchanged:
+        summary += f"; unchanged: {', '.join(sorted(unchanged))}"
+    return f"{path.name}: {summary}"
+
+
+@line_magic("patch")
+def _magic_patch(args: str) -> str:
+    """Re-execute selected top-level blocks of a file in the live namespace.
+
+    ``%patch <path> [name ...]`` names module-level definitions, classes,
+    assignments, or imports. With no names, only definitions whose source
+    changed since the previous ``%patch`` are re-executed. All other globals
+    retain their values, so a fix lands without losing the run's state.
+    """
+    try:
+        parts = shlex.split(args)
+    except ValueError as exc:
+        raise PatchError(f"Usage: %patch <path> [name ...] ({exc})") from exc
+    if not parts:
+        raise PatchError("Usage: %patch <path> [name ...] (quote paths containing spaces)")
+    return _patch_file(Path(os.path.expanduser(parts[0])).resolve(), parts[1:])
 
 
 def _resolve_bash() -> str:
@@ -2298,7 +2478,11 @@ async def _handle_request_async(req: dict) -> None:
 
 
 def _emit_error(rid: str, exc: BaseException, source_filename: str = "<cell>") -> None:
-    if isinstance(exc, SyntaxError) and exc.filename in ("<cell>", source_filename):
+    if isinstance(exc, PatchError):
+        # Caller-fixable patch request (unknown block, unreadable file). The
+        # message is the whole diagnostic; runner frames add only noise.
+        tb_lines = traceback.format_exception_only(type(exc), exc)
+    elif isinstance(exc, SyntaxError) and exc.filename in ("<cell>", source_filename):
         # Syntax error in the executed source itself: every stack frame is
         # runner machinery, so emit only the caret display, like a REPL.
         tb_lines = traceback.format_exception_only(type(exc), exc)
@@ -2380,6 +2564,69 @@ def _parse_request(line: str) -> dict | None:
         return None
 
 
+# ---------------------------------------------------------------------------
+# Live bindings (`set` / `get` control frames)
+#
+# A long cell can monopolize the event loop, so these are handled on the stdin
+# reader thread instead of a task: the host can replace a global or read one
+# while a crawl is mid-page. Dict item assignment is GIL-atomic; the running
+# loop sees the new value on its next iteration, never a torn value.
+# ---------------------------------------------------------------------------
+
+_BINDINGS_LOCK = threading.Lock()
+
+
+def _public_bindings(req: dict) -> None:
+    """List the console's user-visible globals without their values."""
+    with _BINDINGS_LOCK:
+        names = sorted(name for name in _STATE.user_ns if not name.startswith("_"))
+        owned = _STATE.user_ns.get("__omp_prelude_names__")
+    if isinstance(owned, (set, frozenset)):
+        names = [name for name in names if name not in owned]
+    _emit({"type": "bindings_names", "id": req.get("id"), "names": names})
+
+
+def _apply_bindings(req: dict) -> None:
+    bindings = req.get("bindings")
+    applied: list[str] = []
+    ignored: list[str] = []
+    if isinstance(bindings, dict):
+        with _BINDINGS_LOCK:
+            for name, value in bindings.items():
+                if isinstance(name, str) and name.isidentifier():
+                    _STATE.user_ns[name] = value
+                    applied.append(name)
+                else:
+                    ignored.append(str(name))
+            if applied:
+                _STATE.namespace_revision += 1
+    _emit({"type": "bindings_set", "id": req.get("id"), "applied": applied, "ignored": ignored})
+
+
+def _read_bindings(req: dict) -> None:
+    names = req.get("names")
+    snapshot: list[tuple[str, Any]] = []
+    missing: list[str] = []
+    if isinstance(names, list):
+        with _BINDINGS_LOCK:
+            for name in names:
+                if not isinstance(name, str):
+                    continue
+                if name not in _STATE.user_ns:
+                    missing.append(name)
+                    continue
+                snapshot.append((name, _STATE.user_ns[name]))
+    values: dict[str, Any] = {}
+    for name, value in snapshot:
+        try:
+            # Round-trip so a container mutated by the running loop is reported
+            # as JSON or as its repr, never as a half-serialized frame.
+            values[name] = json.loads(json.dumps(value, default=_json_default))
+        except Exception:
+            values[name] = _json_default(value)
+    _emit({"type": "bindings", "id": req.get("id"), "values": values, "missing": missing})
+
+
 def _read_stdin(loop: asyncio.AbstractEventLoop, queue: asyncio.Queue, stdin) -> None:
     """Feed control-channel requests to the event loop from a reader thread.
 
@@ -2393,13 +2640,23 @@ def _read_stdin(loop: asyncio.AbstractEventLoop, queue: asyncio.Queue, stdin) ->
         req = _parse_request(line)
         if req is None:
             continue
-        if req.get("type") == "tool":
+        kind = req.get("type")
+        if kind == "tool":
             threading.Thread(
                 target=_handle_tool_request,
                 args=(req,),
                 name=f"rabid-tool-{req.get('id')}",
                 daemon=True,
             ).start()
+            continue
+        if kind == "set":
+            _apply_bindings(req)
+            continue
+        if kind == "get":
+            _read_bindings(req)
+            continue
+        if kind == "names":
+            _public_bindings(req)
             continue
         loop.call_soon_threadsafe(queue.put_nowait, req)
     loop.call_soon_threadsafe(queue.put_nowait, {"type": "exit"})
@@ -2498,6 +2755,15 @@ async def _serve_windows(loop: asyncio.AbstractEventLoop, stdin) -> None:
                 name=f"rabid-tool-{req.get('id')}",
                 daemon=True,
             ).start()
+            continue
+        if req.get("type") == "set":
+            _apply_bindings(req)
+            continue
+        if req.get("type") == "get":
+            _read_bindings(req)
+            continue
+        if req.get("type") == "names":
+            _public_bindings(req)
             continue
         if not _admit_shadow_run(req):
             continue
