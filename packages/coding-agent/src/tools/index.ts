@@ -52,6 +52,7 @@ import { RagTool } from "./rag";
 import { Scene3DTool } from "./scene3d";
 import { DepsTool } from "./deps";
 import { LayaTool } from "./laya";
+import { SwarmTool } from "./swarm";
 import { type BuiltinToolName, type HiddenToolName, normalizeToolNames } from "./builtin-names";
 import { type CheckpointState, CheckpointTool, type CompletedRewindState, RewindTool } from "./checkpoint";
 import { ContextNotesTool, NewContextTool } from "./context-notes";
@@ -156,6 +157,7 @@ export * from "./todo";
 export * from "./tts";
 export * from "./vibe";
 export * from "./wait";
+export * from "./swarm";
 export type { VibeToolDetails } from "@rabid/tui/tools/vibe";
 export * from "./write";
 export * from "./xdev";
@@ -578,6 +580,7 @@ export const BUILTIN_TOOLS: Record<BuiltinToolName, ToolFactory> = {
 	new_context: NewContextTool.createIf,
 	task: s => TaskTool.create(s),
 	wait: s => new WaitTool(s),
+	swarm: SwarmTool.createIf,
 	todo: s => new TodoTool(s),
 	web_search: s => new WebSearchTool(s),
 	write: s => new WriteTool(s),

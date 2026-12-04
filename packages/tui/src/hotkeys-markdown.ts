@@ -163,6 +163,7 @@ function hotkeyGroups(bindings: HotkeysMarkdownBindings): HotkeyGroup[] {
 					],
 					action: "Open the agent hub",
 				},
+				{ keys: [act("app.swarm")], action: "Open the swarm panel (one prompt, many models)" },
 				{ keys: [{ token: "#<number>" }], action: "GitHub issue/PR reference (e.g. `#3164` → `pr://`/`issue://`)" },
 				{
 					keys: [{ token: "#" }, { text: " / " }, { token: "#<text>" }],

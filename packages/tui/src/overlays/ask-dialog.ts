@@ -32,6 +32,13 @@ export interface ExtensionAskDialogQuestion {
 	options: ExtensionAskDialogOption[];
 	multi?: boolean;
 	recommended?: number;
+	/**
+	 * Option labels ticked when the dialog opens (multi-select only, labels not
+	 * present in `options` are ignored). Lets a caller open a checklist with the
+	 * defaults already accepted, so Enter confirms them instead of submitting an
+	 * empty answer when the user assumed highlighting selects a row.
+	 */
+	preselected?: readonly string[];
 }
 
 /** Prompt text and the images pasted into it (custom answers and notes). */
@@ -551,6 +558,9 @@ export function normalizeDialogQuestions(questions: ExtensionAskDialogQuestion[]
 			options,
 			...(typeof q.multi === "boolean" ? { multi: q.multi } : {}),
 			...(Number.isInteger(q.recommended) ? { recommended: q.recommended } : {}),
+			...(Array.isArray(q.preselected)
+				? { preselected: q.preselected.filter((label): label is string => typeof label === "string") }
+				: {}),
 		});
 	}
 	return out;
@@ -600,8 +610,10 @@ export class AskDialogComponent implements Component {
 		this.#states = this.#questions.map(question => {
 			const recommended = Number.isInteger(question.recommended) ? question.recommended : 0;
 			const maxIndex = Math.max(0, question.options.length - 1);
+			const labels = new Set(question.options.map(option => option.label));
+			const preselected = question.multi ? (question.preselected ?? []).filter(label => labels.has(label)) : [];
 			return {
-				selectedOptions: new Set<string>(),
+				selectedOptions: new Set<string>(preselected),
 				customInput: undefined,
 				customInputImages: undefined,
 				note: undefined,

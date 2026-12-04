@@ -244,6 +244,29 @@ describe("AskDialogComponent", () => {
 		expect(onSubmit.mock.calls[0][0].results[0].selectedOptions).toEqual(["Option A"]);
 	});
 
+	it("multi-select: preselected labels open ticked; unknown labels are ignored", () => {
+		const onSubmit = vi.fn();
+		const component = new AskDialogComponent(
+			[
+				{
+					id: "q1",
+					question: "Which models?",
+					options: [{ label: "Option A" }, { label: "Option B" }],
+					multi: true,
+					preselected: ["Option B", "missing"],
+				},
+			],
+			{ onSubmit, onCancel: vi.fn(), onPrompt: vi.fn() },
+		);
+
+		expect(render(component)).toContain("☑ Option B");
+		expect(render(component)).not.toContain("☑ Option A");
+
+		component.handleInput(ENTER);
+		expect(onSubmit).toHaveBeenCalledTimes(1);
+		expect(onSubmit.mock.calls[0][0].results[0].selectedOptions).toEqual(["Option B"]);
+	});
+
 	it("multi-select: intrinsic Recommended suffix visibly follows selection state", () => {
 		const onSubmit = vi.fn();
 		const component = new AskDialogComponent(

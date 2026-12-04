@@ -99,6 +99,7 @@ import type { GoalModeState } from "../goals/state";
 import { rebindMemoryBackendForCwd } from "../hindsight/backend";
 import { copyLocalArtifacts, resolveLocalRoot } from "../internal-urls";
 import { LSP_STARTUP_EVENT_CHANNEL, type LspStartupEvent } from "../lsp/startup-events";
+import { isSwarmRunEvent, SWARM_EVENT_CHANNEL } from "../swarm/events";
 import type { MCPManager } from "../mcp";
 import {
 	formatMCPConnectionStatusMessage,
@@ -288,6 +289,7 @@ import { OmfgController } from "./controllers/omfg-controller";
 import { SelectorController } from "./controllers/selector-controller";
 import { SessionFocusController } from "./controllers/session-focus-controller";
 import { SSHCommandController } from "./controllers/ssh-command-controller";
+import { SwarmController } from "./controllers/swarm-controller";
 import { TanCommandController } from "./controllers/tan-command-controller";
 import { TodoCommandController } from "./controllers/todo-command-controller";
 import { imageReferenceHyperlink, setImageBlobWriter } from "@rabid/tui/prompt/image-references";
@@ -1690,6 +1692,7 @@ export class InteractiveMode implements InteractiveModeContext {
 	#dialogLifetime = new AbortController();
 	readonly #inputController: InputController;
 	readonly #selectorController: SelectorController;
+	readonly #swarmController: SwarmController;
 	readonly #focusController: SessionFocusController;
 	get viewSession(): AgentSession {
 		// Optional: a constructor that threw after binding editor callbacks leaves
@@ -1865,7 +1868,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.editor = this.composer.editor;
 		this.editor.magicKeywordsEnabled = () => cfgMagicKeywordsEnabled.get(this.settings);
 		this.editor.placeholder = () => this.#composerHint();
-		this.editor.prediction = () => this.#eventController?.composerPrediction.text ?? '';
+		this.editor.prediction = () => this.#eventController?.composerPrediction.text ?? "";
 		this.editor.composerState = () => this.#composerNativeState();
 		this.editor.onToggleDictation = () => void this.#toggleComposerDictation();
 		this.editor.imageReferenceHyperlink = imageReferenceHyperlink;
@@ -1907,6 +1910,12 @@ export class InteractiveMode implements InteractiveModeContext {
 						return;
 					}
 					this.#handleMcpConnectionStatusEvent(data);
+				}),
+			);
+			this.#eventBusUnsubscribers.push(
+				eventBus.on(SWARM_EVENT_CHANNEL, data => {
+					if (!isSwarmRunEvent(data)) return;
+					this.#swarmController.handleToolRunEvent(data);
 				}),
 			);
 		}
@@ -2091,6 +2100,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#todoCommandController = new TodoCommandController(this);
 		this.#liveCommandController = new LiveCommandController(this);
 		this.#selectorController = new SelectorController(this);
+		this.#swarmController = new SwarmController(this);
 		this.#focusController = new SessionFocusController(this);
 		this.#inputController = new InputController(this);
 		this.collabController = new CollabController(this);
@@ -7267,13 +7277,10 @@ export class InteractiveMode implements InteractiveModeContext {
 		// In RAM mode: if the buffer holds prompts, offer to save them to disk
 		// before the process exits and the ring buffer is discarded.
 		if (this.#ramHistoryStorage && !this.#ramHistoryStorage.isEmpty()) {
-			const choice = await this.showHookSelector(
-				"RAM history has unsaved prompts",
-				[
-					{ label: "Save", description: "Write buffered prompts to history.db and keep them after restart" },
-					{ label: "Skip", description: "Discard the RAM buffer on exit" },
-				],
-			);
+			const choice = await this.showHookSelector("RAM history has unsaved prompts", [
+				{ label: "Save", description: "Write buffered prompts to history.db and keep them after restart" },
+				{ label: "Skip", description: "Discard the RAM buffer on exit" },
+			]);
 			if (choice === "Save") {
 				try {
 					const disk = HistoryStorage.open();
@@ -7283,20 +7290,19 @@ export class InteractiveMode implements InteractiveModeContext {
 					}
 					this.showStatus(`Saved ${rows.length} prompt(s) from RAM history to disk.`);
 				} catch (error) {
-					this.showWarning(`Failed to save RAM history: ${error instanceof Error ? error.message : String(error)}`);
+					this.showWarning(
+						`Failed to save RAM history: ${error instanceof Error ? error.message : String(error)}`,
+					);
 				}
 			}
 		}
 
 		// Session RAM mode: offer to persist the session journal to disk.
 		if (!this.sessionManager.getSessionFile() && this.sessionManager.getEntries().length > 0) {
-			const choice = await this.showHookSelector(
-				"Session has unsaved chat",
-				[
-					{ label: "Save", description: "Write session history to disk (RAM MODE ON → STORED)" },
-					{ label: "Skip", description: "Discard session on exit" },
-				],
-			);
+			const choice = await this.showHookSelector("Session has unsaved chat", [
+				{ label: "Save", description: "Write session history to disk (RAM MODE ON → STORED)" },
+				{ label: "Skip", description: "Discard session on exit" },
+			]);
 			if (choice === "Save") {
 				try {
 					await this.sessionManager.ensureOnDisk();
@@ -7568,7 +7574,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		nextEditor.viewportRowsProvider = () => this.ui.terminal.rows;
 		nextEditor.magicKeywordsEnabled = () => cfgMagicKeywordsEnabled.get(this.settings);
 		nextEditor.placeholder = () => this.#composerHint();
-		nextEditor.prediction = () => this.#eventController?.composerPrediction.text ?? '';
+		nextEditor.prediction = () => this.#eventController?.composerPrediction.text ?? "";
 		nextEditor.composerState = () => this.#composerNativeState();
 		nextEditor.onToggleDictation = () => void this.#toggleComposerDictation();
 		nextEditor.attachmentChips = previousEditor.attachmentChips;
@@ -8473,6 +8479,10 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	showAgentHub(options?: AgentHubOpenOptions): void {
 		this.#selectorController.showAgentHub(this.#observerRegistry, options);
+	}
+
+	showSwarmPanel(): void {
+		void this.#swarmController.show();
 	}
 
 	resetObserverRegistry(): void {

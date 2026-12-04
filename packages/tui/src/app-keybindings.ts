@@ -49,6 +49,7 @@ interface AppKeybindings {
 	"app.clipboard.copyLine": true;
 	"app.clipboard.copyPrompt": true;
 	"app.agents.hub": true;
+	"app.swarm": true;
 	"app.session.new": true;
 	"app.session.tree": true;
 	"app.session.fork": true;
@@ -216,6 +217,10 @@ export const KEYBINDINGS = {
 	"app.agents.hub": {
 		defaultKeys: "alt+a",
 		description: "Open the agent hub",
+	},
+	"app.swarm": {
+		defaultKeys: "alt+s",
+		description: "Open the swarm panel (one prompt, many models)",
 	},
 	"app.session.observe": {
 		defaultKeys: "ctrl+s",

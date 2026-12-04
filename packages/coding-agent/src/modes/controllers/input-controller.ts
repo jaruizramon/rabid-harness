@@ -730,6 +730,9 @@ export class InputController {
 				this.ctx.showAgentHub();
 			});
 		}
+		for (const key of this.ctx.keybindings.getKeys("app.swarm")) {
+			this.ctx.editor.setCustomKeyHandler(key, () => this.ctx.showSwarmPanel());
+		}
 
 		// Double-tap left arrow on an empty editor: opens the agent hub from the
 		// main session, or returns the focused subagent view to the main session.

@@ -539,6 +539,8 @@ export interface InteractiveModeContext {
 	showHookConfirm(title: string, message: string, dialogOptions?: InteractiveSelectorDialogOptions): Promise<boolean>;
 	showDebugSelector(): Promise<void>;
 	showAgentHub(options?: AgentHubOpenOptions): void;
+	/** Open the swarm panel (`Alt+S`): one prompt fanned out to several local/hosted models. */
+	showSwarmPanel(): void;
 	resetObserverRegistry(): void;
 
 	// Input handling
