@@ -87,6 +87,13 @@ interface MCPServerConfigBase {
 	 * parse this option; providers for other tools' formats ignore it.
 	 */
 	instructions?: boolean;
+	/**
+	 * Start this server on first use instead of at startup (default: false).
+	 * Once a first connect has cached its tool list, later sessions mount those
+	 * tools without spawning the server; the first call (or a `read xd://` that
+	 * needs a live server) starts it. RABID-specific, like `instructions`.
+	 */
+	lazy?: boolean;
 	/** Authentication configuration (optional) */
 	auth?: MCPAuthConfig;
 	/** OAuth configuration for servers requiring explicit client credentials */

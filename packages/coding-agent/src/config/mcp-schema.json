@@ -131,6 +131,11 @@
           "default": true,
           "description": "Include server-provided instructions in the system prompt. Set false to omit them without disabling the server or its tools. RABID-specific: supported by native config, standalone mcp.json/.mcp.json, and RABID extension packages; imported tool configs ignore it."
         },
+        "lazy": {
+          "type": "boolean",
+          "default": false,
+          "description": "Start the server on first use instead of at startup. After one connect has cached its tool list, later sessions mount the cached tools without spawning the server. RABID-specific: supported by native config and standalone mcp.json/.mcp.json; imported tool configs and plugins ignore it."
+        },
         "auth": {
           "$ref": "#/$defs/authConfig"
         },
@@ -153,6 +158,7 @@
             "timeout": {},
             "requestIdFormat": {},
             "instructions": {},
+            "lazy": {},
             "auth": {},
             "oauth": {},
             "type": {
@@ -201,6 +207,7 @@
             "timeout": {},
             "requestIdFormat": {},
             "instructions": {},
+            "lazy": {},
             "auth": {},
             "oauth": {},
             "type": {
@@ -238,6 +245,7 @@
             "timeout": {},
             "requestIdFormat": {},
             "instructions": {},
+            "lazy": {},
             "auth": {},
             "oauth": {},
             "type": {

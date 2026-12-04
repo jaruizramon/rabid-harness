@@ -106,6 +106,7 @@ Shared fields for every transport:
 - `timeout?: number` — MCP request timeout in milliseconds; `0` disables client-side MCP timeouts
 - `requestIdFormat?: "number" | "string"` — outgoing JSON-RPC request-id encoding; defaults to per-transport integers. `"string"` uses collision-resistant snowflake IDs. This RABID-specific field is read only from RABID-native files, root `mcp.json` / `.mcp.json`, and RABID extension packages; configs translated from other tools ignore it.
 - `instructions?: boolean` — include server-provided instructions in the system prompt (default: `true`). Set `false` to omit that server's instructions without disabling its tools. Like `requestIdFormat`, this is RABID-specific and is ignored in configs translated from other tools.
+- `lazy?: boolean` — start the server on first use instead of at startup (default: `false`). After one connect has cached the tool list, later sessions mount the cached tools without spawning the process; the first call starts it. RABID-specific, ignored in translated configs. See [lean-prompt.md](lean-prompt.md).
 - `auth?: { ... }` — stored-credential metadata; managed credential injection is implemented for OAuth
 - `oauth?: { ... }` — explicit OAuth client and callback settings used during auth/reauth
 

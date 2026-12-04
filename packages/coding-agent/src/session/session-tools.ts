@@ -38,6 +38,8 @@ import {
 	isMountableUnderXdev,
 	listXdevTools,
 	planXdevPromptDocs,
+	renderXdevIndex,
+	type XdevDocsMode,
 	type XdevState,
 	xdevDocsFor,
 	xdevEntries,
@@ -59,10 +61,15 @@ import type { SessionEntry } from "./session-entries";
 import type { SessionManager } from "./session-manager";
 
 import { cfgDisabledExtensions, cfgSkills, type SkillsSettings } from "../extensibility/settings";
-import { cfgExternalThinking, cfgIncludeModelInPrompt, cfgInlineToolDescriptors, cfgSkillful } from "./settings";
+import {
+	cfgExternalThinking,
+	cfgIncludeModelInPrompt,
+	cfgInlineToolDescriptors,
+	cfgSkillful,
+} from "./settings";
 import { cfgStartupQuiet } from "../modes/settings";
 import { cfgToolsApproval, cfgToolsApprovalMode, cfgToolsXdevDocs, cfgToolsXdevInlineDevices } from "../tools/settings";
-import { resolveDisabledToolNames } from "../rabid/model-profile-settings";
+import { resolveDisabledToolNames, resolvePromptLean } from "../rabid/model-profile-settings";
 
 /** Capabilities borrowed from the owning AgentSession. */
 export interface SessionToolsHost {
@@ -1787,11 +1794,16 @@ export class SessionTools {
 			if (this.#xdev) {
 				const docsPlan = planXdevPromptDocs(
 					this.#xdev,
-					cfgToolsXdevDocs.get(this.#host.settings),
+					this.#xdevDocsMode(),
 					cfgToolsXdevInlineDevices.get(this.#host.settings),
 				);
+				// Lean ships no route lines, so no device is announced by its route.
 				routedSummaryNames = new Set(
-					projectMountedMCPXdevGuidance(collectMountedMCPToolRoutes(listXdevTools(this.#xdev)))
+					projectMountedMCPXdevGuidance(
+						collectMountedMCPToolRoutes(
+							resolvePromptLean(this.#host.settings, this.#host.model()) ? [] : listXdevTools(this.#xdev),
+						),
+					)
 						.mappings.filter(mapping => docsPlan.catalog.has(mapping.name))
 						.map(mapping => mapping.name),
 				);
@@ -1812,14 +1824,17 @@ export class SessionTools {
 		if (addedNames.length === 0 && removedNames.length === 0) {
 			return { notice: undefined, announcedMounts };
 		}
+		const lean = resolvePromptLean(this.#host.settings, this.#host.model());
 		const summaries = new Map(this.#xdev ? xdevEntries(this.#xdev).map(entry => [entry.name, entry.summary]) : []);
-		const added = addedNames.map(name => ({ name, summary: summaries.get(name) ?? "" }));
+		// Lean: per-device summaries are the cost the lean prompt avoids; announce the index instead.
+		const added = lean ? [] : addedNames.map(name => ({ name, summary: summaries.get(name) ?? "" }));
+		const index = lean && this.#xdev && addedNames.length > 0 ? renderXdevIndex(this.#xdev) : "";
 		const removed = removedNames.map(name => ({ name }));
 		const docs = this.#xdev
 			? xdevDocsFor(
 					this.#xdev,
 					new Set(addedNames),
-					cfgToolsXdevDocs.get(this.#host.settings),
+					this.#xdevDocsMode(),
 					cfgToolsXdevInlineDevices.get(this.#host.settings),
 				)
 			: "";
@@ -1827,7 +1842,7 @@ export class SessionTools {
 			notice: {
 				role: "custom",
 				customType: XDEV_MOUNT_NOTICE_MESSAGE_TYPE,
-				content: prompt.render(xdevMountNoticePrompt, { added, removed, docs }),
+				content: prompt.render(xdevMountNoticePrompt, { added, removed, docs, index }),
 				details: { added: addedNames, removed: removedNames },
 				attribution: "agent",
 				display: false,
@@ -1835,6 +1850,11 @@ export class SessionTools {
 			},
 			announcedMounts,
 		};
+	}
+
+	/** Prompt-doc policy for mounted devices; the lean prompt forces the per-server index. */
+	#xdevDocsMode(): XdevDocsMode {
+		return resolvePromptLean(this.#host.settings, this.#host.model()) ? "index" : cfgToolsXdevDocs.get(this.#host.settings);
 	}
 
 	/** Rediscovers reloadable skills and refreshes prompt metadata. */

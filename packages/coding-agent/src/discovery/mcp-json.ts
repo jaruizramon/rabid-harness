@@ -28,6 +28,7 @@ interface MCPConfigFile {
 			timeout?: number;
 			requestIdFormat?: "string" | "number";
 			instructions?: boolean;
+			lazy?: boolean;
 			command?: string;
 			args?: string[];
 			env?: Record<string, string>;
@@ -101,12 +102,18 @@ function transformMCPConfig(config: MCPConfigFile, source: SourceMeta): MCPServe
 				});
 			}
 
+			const lazy = typeof serverConfig.lazy === "boolean" ? serverConfig.lazy : undefined;
+			if (lazy === undefined && serverConfig.lazy !== undefined) {
+				logger.warn("MCP server has invalid 'lazy' value, ignoring", { name, value: serverConfig.lazy });
+			}
+
 			const server: MCPServer = {
 				name,
 				enabled,
 				timeout,
 				requestIdFormat,
 				instructions,
+				lazy,
 				command: serverConfig.command,
 				args: serverConfig.args,
 				env: serverConfig.env,

@@ -8,7 +8,7 @@ import type { ToolSession } from "../tools";
 import { resolveToolTier } from "../tools/approval";
 import { dispatchReportIssueDevice, reportIssueDeviceUsage } from "../tools/report-tool-issue";
 import { dispatchResolutionDevice, resolutionDeviceUsage } from "../tools/resolve";
-import { dispatchXdevTool, resolveXdevTool, xdevDocs, xdevListing } from "../tools/xdev";
+import { dispatchXdevTool, isXdevGlob, resolveXdevTool, xdevDocs, xdevListing } from "../tools/xdev";
 import type {
 	InternalResource,
 	InternalUrl,
@@ -120,7 +120,8 @@ export class XdProtocolHandler implements ProtocolHandler {
 		if (name && isResolutionDeviceName(name)) return resolutionDeviceUsage(name);
 		const xdev = session.xdev;
 		if (!xdev) throw new ToolError(NOT_MOUNTED);
-		return name === null ? xdevListing(xdev) : xdevDocs(xdev, name);
+		if (name === null) return xdevListing(xdev);
+		return isXdevGlob(name) ? xdevListing(xdev, name) : xdevDocs(xdev, name);
 	}
 
 	/** `read xd://<tool>/<topic>`: one named doc topic of a tool. */

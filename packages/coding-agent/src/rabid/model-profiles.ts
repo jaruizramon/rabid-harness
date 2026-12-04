@@ -54,6 +54,8 @@ export interface ModelProfile {
 	 * applies on the next turn without a restart.
 	 */
 	systemPromptAppend?: string;
+	/** Overrides `prompt.lean` for this model: a lean prompt for small local models only. */
+	lean?: boolean;
 }
 
 const PROFILE_KEYS: Record<string, true> = {
@@ -62,6 +64,7 @@ const PROFILE_KEYS: Record<string, true> = {
 	tools: true,
 	sampling: true,
 	systemPromptAppend: true,
+	lean: true,
 };
 const COMPACTION_KEYS: Record<string, true> = {
 	thresholdPercent: true,
@@ -238,6 +241,10 @@ export function normalizeModelProfiles(value: unknown): Record<string, ModelProf
 			}
 			profile.systemPromptAppend = entry.systemPromptAppend.trim();
 		}
+		if (entry.lean !== undefined) {
+			if (typeof entry.lean !== "boolean") throw new Error(`Invalid profiles["${key}"].lean: expected a boolean.`);
+			profile.lean = entry.lean;
+		}
 		profiles[key] = profile;
 	}
 	return profiles;
@@ -269,6 +276,7 @@ function mergeProfile(into: ModelProfile, from: ModelProfile): ModelProfile {
 	}
 	if (from.sampling) merged.sampling = { ...into.sampling, ...from.sampling };
 	if (from.systemPromptAppend !== undefined) merged.systemPromptAppend = from.systemPromptAppend;
+	if (from.lean !== undefined) merged.lean = from.lean;
 	return merged;
 }
 

@@ -193,12 +193,18 @@ async function loadMCPServers(ctx: LoadContext): Promise<LoadResult<MCPServer>> 
 				);
 			}
 
+			const lazy = typeof serverConfig.lazy === "boolean" ? serverConfig.lazy : undefined;
+			if (lazy === undefined && serverConfig.lazy != null) {
+				logger.warn(`MCP server "${serverName}": invalid lazy ${JSON.stringify(serverConfig.lazy)}, ignoring`);
+			}
+
 			result.push({
 				name: serverName,
 				enabled,
 				timeout,
 				requestIdFormat,
 				instructions,
+				lazy,
 				command: serverConfig.command as string | undefined,
 				args: serverConfig.args as string[] | undefined,
 				env: serverConfig.env as Record<string, string> | undefined,

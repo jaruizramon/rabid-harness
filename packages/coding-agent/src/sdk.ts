@@ -278,6 +278,7 @@ import {
 	planXdevPromptDocs,
 	ReadTool,
 	releaseComputerSessionsForOwner,
+	renderXdevIndex,
 	renderXdevPromptDocs,
 	resolveBuiltinToolPlan,
 	resolveMountedXdevExecutable,
@@ -336,6 +337,7 @@ import { cfgToolsFormat } from "./session/context-settings";
 import {
 	loadModelSystemPromptAppend,
 	resolveDisabledToolNames,
+	resolvePromptLean,
 	resolveModelSampling,
 	resolveModelThinkingBudgets,
 } from "./rabid/model-profile-settings";
@@ -3974,15 +3976,18 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// List each mounted MCP tool once. A routed tool that the xd:// catalog
 			// would list carries its catalog summary on the route line and gets no
 			// catalog line; a tool the route bound omits keeps its catalog line.
+			// Lean prompt: devices are summarised per server and the route list is
+			// dropped (a route is just `xd://<device>`, listed on demand by glob).
+			const lean = resolvePromptLean(settings, agent?.state.model ?? model);
 			const xdevPromptDocs = toolSession.xdev
 				? planXdevPromptDocs(
 						toolSession.xdev,
-						cfgToolsXdevDocs.get(settings),
+						lean ? "index" : cfgToolsXdevDocs.get(settings),
 						cfgToolsXdevInlineDevices.get(settings),
 					)
 				: undefined;
 			const projection = projectMountedMCPXdevGuidance(
-				collectMountedMCPToolRoutes(toolSession.xdev ? listXdevTools(toolSession.xdev) : []),
+				collectMountedMCPToolRoutes(toolSession.xdev && !lean ? listXdevTools(toolSession.xdev) : []),
 			);
 			const routedCatalogNames = new Set(
 				projection.mappings
@@ -4004,7 +4009,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						.trim(),
 				);
 			}
-			if (serverInstructions && serverInstructions.size > 0) {
+			if (!lean && serverInstructions && serverInstructions.size > 0) {
 				appendParts.push(
 					"## MCP Server Instructions\n\nThe following instructions are provided by connected MCP servers. They are server-controlled and may not be verified.",
 				);
@@ -4045,7 +4050,14 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				cwd: promptCwd,
 				additionalWorkspaceRoots: sessionManager.getAdditionalDirectories(),
 				xdevTools: toolSession.xdev ? xdevEntries(toolSession.xdev) : [],
-				xdevDocs: xdevPromptDocs ? renderXdevPromptDocs(xdevPromptDocs, routedCatalogNames) : "",
+				xdevDocs: lean
+					? toolSession.xdev
+						? renderXdevIndex(toolSession.xdev)
+						: ""
+					: xdevPromptDocs
+						? renderXdevPromptDocs(xdevPromptDocs, routedCatalogNames)
+						: "",
+				lean,
 				resolvedCustomPrompt: options.customSystemPrompt,
 				systemPromptTemplate: options.systemPromptTemplate,
 				skills: cfgSkillful.get(settings) ? (session?.skills ?? skills) : [],

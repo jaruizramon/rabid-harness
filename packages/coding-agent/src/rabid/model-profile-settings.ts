@@ -7,6 +7,7 @@ import { cfgModelProfiles } from "../config/model-settings";
 import { matchModelProfile } from "./model-profiles";
 import type { ScopeLike } from "../config/registry";
 import { cfgToolsDisabled } from "../tools/settings";
+import { cfgPromptLean } from "../session/settings";
 import { cfgRabidMode, rabidModePolicy } from "./rabid-modes";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -30,6 +31,12 @@ export function resolveDisabledToolNames(scope: ScopeLike, model: ModelLike): re
 	const modeTools = rabidModePolicy(cfgRabidMode.get(scope))?.disabledTools;
 	if ((!profileTools || profileTools.length === 0) && (!modeTools || modeTools.length === 0)) return configured;
 	return [...new Set([...configured, ...(profileTools ?? []), ...(modeTools ?? [])])];
+}
+
+/** Whether `model` gets the lean prompt: the matching profile's `lean` over `prompt.lean`. */
+export function resolvePromptLean(scope: ScopeLike, model: ModelLike): boolean {
+	const profileLean = model ? matchModelProfile(cfgModelProfiles.get(scope), model)?.profile.lean : undefined;
+	return profileLean ?? cfgPromptLean.get(scope);
 }
 
 /** Thinking-token budgets per effort for `model`: globals overlaid by the matching profile. */

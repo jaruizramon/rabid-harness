@@ -23,6 +23,8 @@ export interface MCPServer {
 	requestIdFormat?: MCPRequestIdFormat;
 	/** Include server-provided instructions in the system prompt (default: true) */
 	instructions?: boolean;
+	/** Start on first use instead of at startup (default: false) */
+	lazy?: boolean;
 	/** Command to run (for stdio transport) */
 	command?: string;
 	/** Command arguments */

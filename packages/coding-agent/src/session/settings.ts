@@ -405,6 +405,19 @@ export const cfgIncludeModelInPrompt = register({
 	},
 });
 
+export const cfgPromptLean = register({
+	id: "prompt.lean",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "model",
+		group: "Prompt",
+		label: "Lean Prompt",
+		description:
+			"Minimal startup context for small local models: the system prompt keeps only core rules, mounted xd:// tools and MCP servers appear as a one-line-per-server index (discover with read xd://mcp__<server>_*), MCP route and server-instruction blocks are dropped.",
+	},
+});
+
 export const cfgIncludeWorkspaceTree = register({
 	id: "includeWorkspaceTree",
 	type: "boolean",

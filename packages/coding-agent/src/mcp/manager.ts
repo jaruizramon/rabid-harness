@@ -299,6 +299,12 @@ export class MCPManager {
 	#pendingToolLoads = new Map<string, Promise<ToolLoadResult>>();
 	#startupUpdates = new Map<string, Promise<void>>();
 	#startupServers = new Set<string>();
+	/** Lazy servers mounted from the tool cache and not yet started. */
+	#lazyServers = new Set<string>();
+	/** Lazy servers whose first start is in flight, shared by concurrent first calls. */
+	#lazyStarts = new Map<string, Promise<MCPServerConnection>>();
+	/** Names {@link startLazyServer} is connecting right now; bypasses the lazy mount. */
+	#forceStart = new Set<string>();
 	#startupFailures = new Map<string, string>();
 	#sources = new Map<string, SourceMeta>();
 	#authStorage: AuthStorage | null = null;
@@ -826,6 +832,29 @@ export class MCPManager {
 				continue;
 			}
 
+			// Lazy server with a cached tool list: mount the cached tools and leave the
+			// process unspawned until a call needs it. Without a cache (first run, or
+			// the config changed) it connects now, which also fills the cache.
+			if (config.lazy === true && !this.#forceStart.has(name)) {
+				const cached = await this.toolCache?.get(name, config);
+				if (cached) {
+					this.#forgetLostServer(name);
+					this.#serverConfigs.set(name, config);
+					this.#lazyServers.add(name);
+					this.#replaceServerTools(
+						name,
+						DeferredMCPTool.fromTools(
+							name,
+							cached,
+							() => this.startLazyServer(name),
+							sources[name],
+							() => this.reconnectServer(name),
+						),
+					);
+					continue;
+				}
+			}
+
 			statusServerNames.push(name);
 
 			// Validate config
@@ -1210,7 +1239,9 @@ export class MCPManager {
 				this.#pendingReconnections.has(name)
 			) {
 				status.pending.push(name);
-			} else if (this.#connections.get(name)?.tools !== undefined) {
+			} else if (this.#connections.get(name)?.tools !== undefined || this.#lazyServers.has(name)) {
+				// A lazy server is ready by design: its cached tools are mounted and it
+				// starts on first use.
 				status.connected.push(name);
 			} else {
 				status.failed.push({
@@ -1259,6 +1290,41 @@ export class MCPManager {
 	 */
 	getServerConfig(name: string): MCPServerConfig | undefined {
 		return this.#connections.get(name)?.config ?? this.#serverConfigs.get(name);
+	}
+
+	/** Whether `name` was mounted from the tool cache and has not been started yet. */
+	isLazyPending(name: string): boolean {
+		return this.#lazyServers.has(name) && !this.#connections.has(name);
+	}
+
+	/**
+	 * Start a lazy server: connect it, replace its cached tools with live ones and
+	 * return the connection. Concurrent first calls share one start.
+	 */
+	startLazyServer(name: string): Promise<MCPServerConnection> {
+		const existing = this.#connections.get(name);
+		if (existing) return Promise.resolve(existing);
+		const inFlight = this.#lazyStarts.get(name);
+		if (inFlight) return inFlight;
+		const config = this.#serverConfigs.get(name);
+		if (!config) return Promise.reject(new Error(`MCP server not configured: ${name}`));
+		const source = this.#sources.get(name);
+		this.#forceStart.add(name);
+		const start = (async () => {
+			try {
+				const result = await this.connectServers({ [name]: config }, source ? { [name]: source } : {});
+				await this.waitForPendingConnections();
+				const error = result.errors.get(name);
+				if (error) throw new Error(`MCP server "${name}" failed to start: ${error}`);
+				this.#lazyServers.delete(name);
+				return await this.waitForConnection(name);
+			} finally {
+				this.#forceStart.delete(name);
+				this.#lazyStarts.delete(name);
+			}
+		})();
+		this.#lazyStarts.set(name, start);
+		return start;
 	}
 
 	/**

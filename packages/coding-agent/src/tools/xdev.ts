@@ -72,8 +72,12 @@ export const XDEV_KEEP_TOP_LEVEL: Record<string, true> = {
  */
 export const XDEV_TRANSPORT_TOOLS: Record<string, true> = { read: true, write: true };
 
-/** Controls which mounted-device docs are inlined into the system prompt. */
-export type XdevDocsMode = "inline" | "builtins" | "catalog";
+/**
+ * Controls which mounted-device docs are inlined into the system prompt.
+ * `index` is `catalog` minus the per-device lines: the prompt carries one line
+ * per MCP server plus the built-in device names (see {@link renderXdevIndex}).
+ */
+export type XdevDocsMode = "inline" | "builtins" | "catalog" | "index";
 
 /**
  * Whether an enabled tool is presented under `xd://` (rather than top-level)
@@ -305,11 +309,20 @@ export function xdevEntries(state: XdevState): Array<{ name: string; summary: st
 	});
 }
 
-/** `read xd://` listing with one device per line. */
-export function xdevListing(state: XdevState): string {
-	const rows = xdevEntries(state).map(({ name, summary }) => `${XD_URL_PREFIX}${name.padEnd(14)} ${summary}`);
+/** Whether an `xd://` name is a glob (`mcp__rea_*`) asking for a filtered listing. */
+export function isXdevGlob(name: string): boolean {
+	return name.includes("*");
+}
+
+/** `read xd://` listing with one device per line; a glob pattern filters by device name. */
+export function xdevListing(state: XdevState, pattern?: string): string {
+	const glob = pattern === undefined ? undefined : new Bun.Glob(pattern);
+	const entries = xdevEntries(state).filter(entry => glob === undefined || glob.match(entry.name));
+	const rows = entries.map(({ name, summary }) => `${XD_URL_PREFIX}${name.padEnd(14)} ${summary}`);
 	return [
-		`${XD_URL_PREFIX} ${state.mountedNames.size} mounted tool devices.`,
+		glob === undefined
+			? `${XD_URL_PREFIX} ${state.mountedNames.size} mounted tool devices.`
+			: `${XD_URL_PREFIX}${pattern} ${entries.length} of ${state.mountedNames.size} mounted tool devices match.`,
 		...rows,
 		"",
 		`Read ${XD_URL_PREFIX}<tool> for docs + JSON schema; write the JSON args object to ${XD_URL_PREFIX}<tool> to execute. Active top-level tools accept the same dispatch.`,
@@ -355,6 +368,39 @@ export function planXdevPromptDocs(
 		catalog.set(tool.name, promptCatalogSummary(tool, descriptionCap));
 	}
 	return { sections, catalog };
+}
+
+/**
+ * Per-server index of mounted devices: built-in device names on one line, then
+ * one line per MCP server with its tool count and the glob that lists it.
+ * Keeps the prompt O(servers) instead of O(tools) for large MCP servers.
+ */
+export function renderXdevIndex(state: XdevState): string {
+	const builtIns: string[] = [];
+	const servers = new Map<string, { count: number; prefix: string }>();
+	for (const tool of listXdevTools(state)) {
+		const mcp = tool as { mcpServerName?: unknown; mcpToolName?: unknown };
+		if (typeof mcp.mcpServerName !== "string" || typeof mcp.mcpToolName !== "string") {
+			builtIns.push(tool.name);
+			continue;
+		}
+		const prefix = tool.name.endsWith(mcp.mcpToolName)
+			? tool.name.slice(0, tool.name.length - mcp.mcpToolName.length)
+			: `mcp__${mcp.mcpServerName}_`;
+		const entry = servers.get(mcp.mcpServerName) ?? { count: 0, prefix };
+		entry.count++;
+		servers.set(mcp.mcpServerName, entry);
+	}
+	const lines = ["## Additional devices (index; docs on demand)"];
+	if (builtIns.length > 0) lines.push(`Built-in: ${builtIns.map(name => `\`${name}\``).join(", ")}`);
+	for (const [server, { count, prefix }] of servers) {
+		lines.push(`- MCP ${server}: ${count} tools → \`read ${XD_URL_PREFIX}${prefix}*\``);
+	}
+	lines.push(
+		"",
+		`Read ${XD_URL_PREFIX}<glob> to list matching devices, ${XD_URL_PREFIX}<tool> for docs + JSON schema before first use.`,
+	);
+	return lines.join("\n");
 }
 
 /**
@@ -415,6 +461,7 @@ function shouldInlineXdevTool(
 ): boolean {
 	return (
 		mode !== "catalog" &&
+		mode !== "index" &&
 		(mode === "inline" || state.builtInNames.has(tool.name) || inlineGlobs.some(glob => glob.match(tool.name)))
 	);
 }
