@@ -7614,6 +7614,8 @@ export class AgentSession implements SettingsScope {
 		// The previous prompt's card (including a cancelled turn) must finish
 		// before the conversation moves on.
 		await this.#awaitTurnCard();
+		// The manager can load or resize the child between turns; follow its allocation.
+		await this.#syncServedContextWindow();
 		// Stamp the operator's submission instant before ANY async preprocessing —
 		// command execution, image normalization, vision-model description — so the
 		// prompt→yield delta includes the whole wait, whatever path the prompt takes.
@@ -11189,6 +11191,23 @@ export class AgentSession implements SettingsScope {
 			}
 		} catch (error) {
 			logger.warn("context-window policy reapply failed", { error: String(error) });
+		}
+	}
+
+	/** The model manager loads or resizes the child after session start (the first
+	 * request triggers the load, idle sleep releases it again), so the discovery-time
+	 * window can stay stale for the whole session. Re-read what the backend actually
+	 * serves each turn and follow it: the session matches the manager's allocation. */
+	async #syncServedContextWindow(): Promise<void> {
+		const model = this.model;
+		if (!model || this.#isDisposed) return;
+		try {
+			const refreshed = await this.#modelRegistry.refreshSelectedModelMetadata(model);
+			if (refreshed !== model && refreshed.contextWindow !== model.contextWindow) {
+				await this.#setModelWithProviderSessionReset(refreshed);
+			}
+		} catch (error) {
+			logger.warn("served context window sync failed", { error: String(error) });
 		}
 	}
 

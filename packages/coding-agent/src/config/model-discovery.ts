@@ -208,6 +208,8 @@ type OllamaDiscoveredModelMetadata = {
 
 type LlamaCppDiscoveredServerMetadata = {
 	contextWindow?: number;
+	/** The loaded child's alias: lets a /props fallback match the served model. */
+	modelAlias?: string;
 	input?: ("text" | "image")[];
 	maxTokens?: "contextWindow";
 };
@@ -607,6 +609,7 @@ async function discoverLlamaCppServerMetadata(
 		}
 		return {
 			contextWindow: extractLlamaCppContextWindow(payload),
+			modelAlias: typeof payload.model_alias === "string" ? payload.model_alias : undefined,
 			maxTokens: extractLlamaCppMaxTokens(payload),
 			input: extractLlamaCppInputCapabilities(payload),
 		};
@@ -707,19 +710,20 @@ export async function discoverLlamaCppModelRuntimeMetadata(
 			}),
 			discoverLlamaCppServerMetadata(ctx, nativeBaseUrl, headers, customTimeoutMs),
 		]);
-		if (!entries) {
-			return undefined;
-		}
-		const entry = entries.find(entry => entry.id === model.id);
-		if (!entry) {
+		const entry = entries?.find(e => e.id === model.id);
+		// Routers without a native /models route (the Rusting Strata build) 404 the
+		// entry list: fall back to the loaded child's /props, matched by alias so a
+		// sibling child's allocation never patches this model's row.
+		const served = serverMetadata?.modelAlias === model.id ? serverMetadata?.contextWindow : undefined;
+		if (!entry && served === undefined) {
 			return undefined;
 		}
 		const contextWindow =
-			entry.runtimeContextWindow ??
-			entry.configuredContextWindow ??
-			serverMetadata?.contextWindow ??
-			entry.trainingContextWindow;
-		const input = entry.input ?? serverMetadata?.input;
+			entry?.runtimeContextWindow ??
+			entry?.configuredContextWindow ??
+			served ??
+			entry?.trainingContextWindow;
+		const input = entry?.input ?? serverMetadata?.input;
 		if (contextWindow === undefined) {
 			return input === undefined ? undefined : { input };
 		}
