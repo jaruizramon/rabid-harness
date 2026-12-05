@@ -12,6 +12,7 @@ const JSON_OBJECT = "Record<string, unknown>";
 export const stateDefs = {
 	QueueMode: "'all' | 'one-at-a-time'",
 	InterruptMode: "'immediate' | 'wait'",
+	CaibiVerdict: "'nah' | 'bitchslapping'",
 	StreamingBehavior: "'steer' | 'followUp'",
 	QueuedMessageQueue: "'steering' | 'followUp'",
 	CacheWarmingMode: "'off' | 'streaming' | 'idle'",
@@ -107,6 +108,10 @@ export const stateDefs = {
 		"thinkingLevel?": "ThinkingLevel",
 		isStreaming: absentAs("boolean", false),
 		isCompacting: absentAs("boolean", false),
+		"caibi?": doc(
+			"CaibiVerdict",
+			"CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header.",
+		),
 		steeringMode: absentAs("QueueMode", "one-at-a-time"),
 		followUpMode: absentAs("QueueMode", "one-at-a-time"),
 		interruptMode: absentAs("InterruptMode", "immediate"),

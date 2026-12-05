@@ -2617,6 +2617,24 @@ impl InterruptMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CaibiVerdict {
+	#[serde(rename = "nah")]
+	Nah,
+	#[serde(rename = "bitchslapping")]
+	Bitchslapping,
+}
+
+impl CaibiVerdict {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Nah => "nah",
+			Self::Bitchslapping => "bitchslapping",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StreamingBehavior {
 	#[serde(rename = "steer")]
 	Steer,
@@ -3049,6 +3067,9 @@ pub struct SessionState {
 	pub is_streaming: bool,
 	#[serde(rename = "isCompacting", default = "default_session_state_is_compacting")]
 	pub is_compacting: bool,
+	/// CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub caibi: Option<CaibiVerdict>,
 	#[serde(rename = "steeringMode", default = "default_session_state_steering_mode")]
 	pub steering_mode: QueueMode,
 	#[serde(rename = "followUpMode", default = "default_session_state_follow_up_mode")]

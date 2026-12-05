@@ -1888,6 +1888,26 @@ func (v *InterruptMode) UnmarshalJSON(data []byte) error {
 	return unknownValue("InterruptMode", s)
 }
 
+type CaibiVerdict string
+
+const (
+	CaibiVerdictNah           CaibiVerdict = "nah"
+	CaibiVerdictBitchslapping CaibiVerdict = "bitchslapping"
+)
+
+func (v *CaibiVerdict) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "CaibiVerdict")
+	if err != nil {
+		return err
+	}
+	switch value := CaibiVerdict(s); value {
+	case CaibiVerdictNah, CaibiVerdictBitchslapping:
+		*v = value
+		return nil
+	}
+	return unknownValue("CaibiVerdict", s)
+}
+
 type StreamingBehavior string
 
 const (
@@ -2497,19 +2517,21 @@ func (v *UsageLimitState) decodeFrom(raw map[string]json.RawMessage) error {
 }
 
 type SessionState struct {
-	SessionID             string         `json:"sessionId"`
-	Model                 *ModelInfo     `json:"model,omitempty"`
-	ThinkingLevel         *ThinkingLevel `json:"thinkingLevel,omitempty"`
-	IsStreaming           bool           `json:"isStreaming"`
-	IsCompacting          bool           `json:"isCompacting"`
-	SteeringMode          QueueMode      `json:"steeringMode"`
-	FollowUpMode          QueueMode      `json:"followUpMode"`
-	InterruptMode         InterruptMode  `json:"interruptMode"`
-	SessionFile           *string        `json:"sessionFile,omitempty"`
-	SessionName           *string        `json:"sessionName,omitempty"`
-	AutoCompactionEnabled bool           `json:"autoCompactionEnabled"`
-	FastModeEnabled       bool           `json:"fastModeEnabled"`
-	FastModeActive        bool           `json:"fastModeActive"`
+	SessionID     string         `json:"sessionId"`
+	Model         *ModelInfo     `json:"model,omitempty"`
+	ThinkingLevel *ThinkingLevel `json:"thinkingLevel,omitempty"`
+	IsStreaming   bool           `json:"isStreaming"`
+	IsCompacting  bool           `json:"isCompacting"`
+	// CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header.
+	Caibi                 *CaibiVerdict `json:"caibi,omitempty"`
+	SteeringMode          QueueMode     `json:"steeringMode"`
+	FollowUpMode          QueueMode     `json:"followUpMode"`
+	InterruptMode         InterruptMode `json:"interruptMode"`
+	SessionFile           *string       `json:"sessionFile,omitempty"`
+	SessionName           *string       `json:"sessionName,omitempty"`
+	AutoCompactionEnabled bool          `json:"autoCompactionEnabled"`
+	FastModeEnabled       bool          `json:"fastModeEnabled"`
+	FastModeActive        bool          `json:"fastModeActive"`
 	// `/slow` applies to the active model.
 	SlowModeSupported bool `json:"slowModeSupported"`
 	// `/slow` is on for the active model; always `false` when `slowModeSupported` is `false`.
@@ -2547,6 +2569,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("thinkingLevel", &out.ThinkingLevel)
 	d.defaulted("isStreaming", &out.IsStreaming, `false`)
 	d.defaulted("isCompacting", &out.IsCompacting, `false`)
+	d.optional("caibi", &out.Caibi)
 	d.defaulted("steeringMode", &out.SteeringMode, `"one-at-a-time"`)
 	d.defaulted("followUpMode", &out.FollowUpMode, `"one-at-a-time"`)
 	d.defaulted("interruptMode", &out.InterruptMode, `"immediate"`)
@@ -3088,7 +3111,7 @@ func (v *AvailableSlashCommand) decodeFrom(raw map[string]json.RawMessage) error
 	return nil
 }
 
-// OMP-native session entries in append order.
+// RABID-native session entries in append order.
 type SessionEntries struct {
 	Entries []map[string]json.RawMessage `json:"entries"`
 	LeafID  *string                      `json:"leafId"`

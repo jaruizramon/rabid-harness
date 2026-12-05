@@ -22,7 +22,7 @@ deterministically instead of guessed.
   `history://` lookup.
 - **Compaction**: token-aware summarisation with a handoff pipeline, configurable per model.
 - **Plan mode and goal mode**: explicit task tracking (`todo`) plus long-running goal supervision.
-- **Modes**: interactive TUI, print (`-p`), RPC, ACP, and agent-hub collaboration.
+- **Modes**: interactive TUI, print (`-p`), RPC, ACP, agent-hub collaboration, and `rabid web` — the whole harness in a phone-friendly browser UI ([docs/web.md](./docs/web.md)).
 
 ### Models
 

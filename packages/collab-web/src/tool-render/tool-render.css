@@ -22,6 +22,7 @@
 
 	border: 1px solid var(--tv-border);
 	border-radius: 6px;
+	background: var(--tv-raised);
 	font-family: var(--tv-mono);
 	font-size: 12px;
 	line-height: 1.5;

@@ -2,7 +2,7 @@
 export type WebExportScheme = "dark" | "light";
 
 const COMMON_EXPORT_PALETTE = {
-	"--font-mono": 'ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace',
+	"--font-mono": 'Px IBM VGA8, ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace',
 	"--body-bg": "var(--bg)",
 	"--container-bg": "var(--bg-raised)",
 	"--info-bg": "var(--bg-inset)",

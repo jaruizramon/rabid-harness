@@ -268,6 +268,11 @@ export const commands: CommandEntry[] = [
 		help: commandHelp.usageHelp,
 	},
 	{
+		name: "web",
+		load: () => import("./commands/web").then(m => m.default),
+		help: commandHelp.webHelp,
+	},
+	{
 		name: "tiny-models",
 		load: () => import("./commands/tiny-models").then(m => m.default),
 		help: commandHelp.tinyModelsHelp,

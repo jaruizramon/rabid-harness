@@ -21,6 +21,7 @@ import { toolWireSchema } from "@rabid/ai/utils/schema";
 import { modelsAreEqual } from "@rabid/catalog/models";
 import { $env, isRecord, logger, Snowflake, toError } from "@rabid/utils";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
+import { BITCH_SLAP_INTERVAL_MS, BitchSlapWatchdog } from "../../rabid/bitch-slap";
 import {
 	type ExtensionAskDialogQuestion,
 	type ExtensionAskDialogResult,
@@ -1335,13 +1336,38 @@ export interface RpcModeOptions {
 	createLiveSession?: RpcLiveSessionFactory;
 }
 
+/** One CAIBI tick: sample the live branch and slap once per stuck state, delivering
+ * the corrective like the terminal UI does (steer while streaming, prompt when idle). */
+async function runBitchSlap(session: AgentSession, watchdog: BitchSlapWatchdog): Promise<void> {
+	const openTasks = session
+		.getTodoPhases()
+		.flatMap(phase =>
+			phase.tasks
+				.filter(task => task.status === "pending" || task.status === "in_progress")
+				.map(task => `${phase.name}: ${task.content}`),
+		);
+	const decision = watchdog.evaluate({
+		messages: session.agent.state.messages,
+		isStreaming: session.isStreaming,
+		incompleteTasks: openTasks.length,
+		openTasks,
+		loopGuardTripped: session.loopGuardTripped,
+		hasPendingAsyncWork: session.hasPendingAsyncWork(),
+		now: Date.now(),
+	});
+	if (!decision.slap || !decision.text) return;
+	const delivered = session.isStreaming
+		? session.sendUserMessage(decision.text, { deliverAs: "steer" })
+		: session.prompt(decision.text);
+	await delivered.catch(error => logger.warn("Bitch slap failed", { error: String(error) }));
+}
+
 /**
  * Run in RPC mode.
  * Listens for JSON commands on stdin, outputs events and responses on stdout.
  */
 export async function runRpcMode(session: AgentSession, options: RpcModeOptions = {}): Promise<never> {
 	const { setToolUIContext, headless = false, subagentEventBus, input = claimRpcInput(), createLiveSession } = options;
-	// Signal to RPC clients that the server is ready to accept commands
 	// Suppress terminal notifications: they write \x07 (BEL) or OSC sequences directly to
 	// process.stdout with no newline, which the reader merges with the next JSON line and
 	// breaks JSON.parse. In RPC mode stdout is the JSON protocol channel — nothing else
@@ -1373,6 +1399,11 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			frameEncoder.setProtocolVersion(2);
 	};
 	const emitRpcTitles = shouldEmitRpcTitles();
+	// CAIBI watchdog: same cadence and corrective as the terminal UI, so the browser
+	// bar shows the same verdict the TUI header shows.
+	const bitchSlap = new BitchSlapWatchdog();
+	const bitchSlapTimer = setInterval(() => void runBitchSlap(session, bitchSlap), BITCH_SLAP_INTERVAL_MS);
+	bitchSlapTimer.unref?.();
 
 	const success = <T extends RpcCommand["type"]>(
 		id: string | undefined,
@@ -2065,6 +2096,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					})),
 					contextUsage: session.getContextUsage(),
 					goal: session.getGoalModeState() ?? null,
+					caibi: bitchSlap.verdict(),
 				};
 				return success(id, "get_state", state);
 			}
@@ -2645,6 +2677,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	const shutdownCoordinator = new RpcShutdownCoordinator({
 		isShutdownRequested: () => shutdownState.requested,
 		performShutdown: async () => {
+			clearInterval(bitchSlapTimer);
 			// Route through the idempotent session.dispose() so the browser
 			// reaper (releaseTabsForOwner) and other bounded teardown run before
 			// the process exits. dispose() also emits `session_shutdown`, so we

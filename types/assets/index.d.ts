@@ -67,3 +67,19 @@ declare module "axe-core/axe.min.js" {
 	const content: string;
 	export default content;
 }
+
+// `rabid web` client assets (coding-agent src/web/client), imported as bundled file paths.
+declare module "*/web-client.js" {
+	const content: string;
+	export default content;
+}
+
+declare module "*.svg" {
+	const content: string;
+	export default content;
+}
+
+declare module "*.webmanifest" {
+	const content: string;
+	export default content;
+}

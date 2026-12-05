@@ -370,6 +370,8 @@ export type QueueMode = "all" | "one-at-a-time";
 
 export type InterruptMode = "immediate" | "wait";
 
+export type CaibiVerdict = "nah" | "bitchslapping";
+
 export type StreamingBehavior = "steer" | "followUp";
 
 export type QueuedMessageQueue = "steering" | "followUp";
@@ -485,6 +487,8 @@ export interface SessionState {
 	thinkingLevel?: ThinkingLevel;
 	isStreaming?: boolean;
 	isCompacting?: boolean;
+	/** CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header. */
+	caibi?: CaibiVerdict;
 	steeringMode?: QueueMode;
 	followUpMode?: QueueMode;
 	interruptMode?: InterruptMode;

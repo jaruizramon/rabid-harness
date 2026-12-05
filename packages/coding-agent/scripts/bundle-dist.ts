@@ -11,7 +11,7 @@ const packageDir = path.join(import.meta.dir, "..");
 const defaultOutDir = path.join(packageDir, "dist");
 const shebang = "#!/usr/bin/env bun\n";
 const htmlExportAssetPattern =
-	/^(?:template-[^.]+\.(?:css|html|js)|tool-views\.generated-[^.]+\.js|(?:marked|highlight)\.min-[^.]+\.js)$/;
+	/^(?:template-[^.]+\.(?:css|html|js)|tool-views\.generated-[^.]+\.js|(?:marked|highlight)\.min-[^.]+\.js|web-client-[^.]+\.(?:css|html|js)|web-icon-[^.]+\.svg|web-manifest-[^.]+\.webmanifest)$/;
 
 // Native / optional / platform-specific deps are loaded from installed files.
 const ALWAYS_EXTERNAL = ["@rabid/natives", "@huggingface/transformers", "fastembed", "onnxruntime-node"];

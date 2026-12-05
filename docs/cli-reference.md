@@ -264,6 +264,7 @@ Run `rabid <command> --help` for each command's own flags and examples.
 | `if-bench` | Benchmark instruction following and working memory: one cached thread of glyph array actions with a cat-sound directive that moves through the prompt. | |
 | `images`, `img` | Inspect, diagnose, probe, and purge image publication backends. | |
 | `install` | Install or link an extension package (alias of `plugin install` / `plugin link`). | [extensions](./extensions.md) |
+| `web` | Serve the harness to a browser (phone-first, full host access, token-protected; `--host`, `--port`, `--cwd`, `--token`, `--tls-cert/--tls-key`, `--no-qr`). | [web](./web.md) |
 | `join` | Join a shared collab session (same as `/join`). | [collab](./collab.md) |
 | `login` | Log in to a model provider from the terminal (counterpart of `/login`). | |
 | `models` | List, search, and refresh available models. | [models](./models.md) |

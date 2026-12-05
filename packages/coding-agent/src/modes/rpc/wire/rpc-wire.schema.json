@@ -2158,6 +2158,13 @@
 			],
 			"type": "string"
 		},
+		"CaibiVerdict": {
+			"enum": [
+				"nah",
+				"bitchslapping"
+			],
+			"type": "string"
+		},
 		"StreamingBehavior": {
 			"enum": [
 				"steer",
@@ -2544,6 +2551,10 @@
 				"isCompacting": {
 					"type": "boolean",
 					"default": false
+				},
+				"caibi": {
+					"$ref": "#/$defs/CaibiVerdict",
+					"description": "CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header."
 				},
 				"steeringMode": {
 					"$ref": "#/$defs/QueueMode",
