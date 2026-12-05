@@ -53,6 +53,8 @@ export interface BitchSlapState {
 	 * until the user speaks again.
 	 */
 	readonly loopGuardTripped?: boolean;
+	/** Backgrounded jobs (bash/eval) are in flight: the session waits, it is not stalled. */
+	readonly hasPendingAsyncWork?: boolean;
 	readonly now: number;
 }
 
@@ -212,8 +214,10 @@ export function detectBitchSlap(state: BitchSlapState): BitchSlapDecision {
 
 	// Stopped mid-work: the turn yielded text-only, the ledger is open, and the
 	// session has been idle long enough that no model call is in flight.
+	// Pending async work (backgrounded bash/eval jobs) is waiting, not stalled.
 	const last = assistants.at(-1);
 	if (state.isStreaming || !last || state.incompleteTasks <= 0) return { verdict: "nah" };
+	if (state.hasPendingAsyncWork === true) return { verdict: "nah" };
 	if (last.stopReason !== "stop" || toolSignatures(last).length > 0) return { verdict: "nah" };
 	const lastAt = typeof last.timestamp === "number" ? last.timestamp : undefined;
 	if (lastAt === undefined || state.now - lastAt < BITCH_SLAP_INTERVAL_MS) return { verdict: "nah" };

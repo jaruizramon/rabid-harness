@@ -1407,6 +1407,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			incompleteTasks: openTasks.length,
 			openTasks,
 			loopGuardTripped: session.loopGuardTripped,
+			hasPendingAsyncWork: session.hasPendingAsyncWork(),
 			now: Date.now(),
 		});
 		if (!decision.slap || !decision.text) return;
