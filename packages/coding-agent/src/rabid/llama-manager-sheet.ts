@@ -27,10 +27,13 @@ import {
 	isModelLoading,
 	LOCAL_PROVIDERS,
 	loadPreset,
+	localSlotSummary,
 	type LlamaManagerContext,
 	type LlamaManagerContexts,
 	type LlamaManagerModel,
 	type LlamaManagerState,
+	type LocalSlotRow,
+	type LocalSlotSummary,
 	parkContext,
 	restoreContext,
 	setServerRunning,
@@ -51,6 +54,63 @@ export interface LlamaManagerSheetHost {
 }
 
 const LIST_LINES = 12;
+const SLOT_BAR_WIDTH = 20;
+
+function slotBar(pct: number | null): string {
+	const filled = pct === null ? 0 : Math.round((pct / 100) * SLOT_BAR_WIDTH);
+	return "█".repeat(filled) + "░".repeat(SLOT_BAR_WIDTH - filled);
+}
+
+function compactTokens(n: number): string {
+	return n >= 1000 ? `${Math.round(n / 1000)}K` : String(n);
+}
+
+/** `slot 0  ████░░  15K / 160K · 9%  idle`; the bar and fill are left out when a slot reports no context. */
+function slotText(row: LocalSlotRow): { bar: string; fill: string; state: string } {
+	const fill =
+		row.tokens === null
+			? "context unknown"
+			: `${compactTokens(row.tokens)}${row.nCtx !== null ? ` / ${compactTokens(row.nCtx)}` : ""}${row.pct !== null ? ` · ${row.pct}%` : ""}`;
+	return { bar: slotBar(row.pct), fill, state: row.busy ? "generating" : "idle" };
+}
+
+/** The warning when the engine cut the slots the process was launched with, else undefined. */
+function slotCutWarning(summary: LocalSlotSummary): string | undefined {
+	return summary.cut
+		? `launched with ${summary.requested} slots, engine serves ${summary.slots} — state of the others did not fit VRAM; lower context per slot and reload`
+		: undefined;
+}
+
+function slotLines(summary: LocalSlotSummary, width: number): string[] {
+	const lines = summary.rows.map(row => {
+		const t = slotText(row);
+		const state = row.busy ? theme.fg("accent", t.state) : theme.fg("dim", t.state);
+		return truncateToWidth(` slot ${row.id}  ${t.bar}  ${t.fill}  ${state}`, width);
+	});
+	if (lines.length === 0) lines.push(truncateToWidth(` ${summary.slots} slots`, width));
+	if (summary.queued > 0) lines.push(truncateToWidth(` ${theme.fg("warning", `queued ${summary.queued}`)}`, width));
+	const cut = slotCutWarning(summary);
+	if (cut) lines.push(truncateToWidth(` ${theme.fg("warning", cut)}`, width));
+	return lines;
+}
+
+/** Native slot block: one line per slot, then queue and cut notes. */
+function describeSlots(summary: LocalSlotSummary): NativeNode {
+	const children: NativeChild[] = summary.rows.map(row => {
+		const t = slotText(row);
+		return text([
+			span(`slot ${row.id}  `, "muted"),
+			span(t.bar, row.busy ? "accent" : "muted"),
+			span(`  ${t.fill}  `, "mono"),
+			span(t.state, row.busy ? "accent" : "muted"),
+		]);
+	});
+	if (children.length === 0) children.push(text([span(`${summary.slots} slots`, "muted")]));
+	if (summary.queued > 0) children.push(text([span(`queued ${summary.queued}`, "warning")]));
+	const cut = slotCutWarning(summary);
+	if (cut) children.push(text([span(cut, "warning")], { wrap: "word" }));
+	return node("col", { role: "rabid.llama.slots" }, children, "slots");
+}
 const ENGINE_LABEL: Record<string, string> = {
 	llama: "llama.cpp",
 	"1cat": "1Cat-vLLM",
@@ -281,6 +341,7 @@ export class LlamaManagerSheet implements Component {
 		}
 
 		const selected = this.#selected();
+		const slotSummary = localSlotSummary(selected);
 		const harness = this.#host.session.model;
 		const target = state.gpu.target;
 		const children: Array<NativeChild | undefined> = [
@@ -325,6 +386,7 @@ export class LlamaManagerSheet implements Component {
 			selected
 				? describeDetail(selected, parkedFor(this.#contexts, selected.id), harnessMatches(this.#host, selected.id))
 				: undefined,
+			slotSummary ? describeSlots(slotSummary) : undefined,
 			actionBar([
 				actionButton("Load & switch", "load", { keys: "enter", tone: "accent" }),
 				actionButton("Unload", "unload", { keys: "u", tone: "error" }),
@@ -403,6 +465,8 @@ export class LlamaManagerSheet implements Component {
 			]);
 			lines.push(truncateToWidth(` ${facts.join(" · ")}`, width));
 			lines.push(truncateToWidth(` ${selected.path ?? selected.file ?? ""}`, width));
+			const slots = localSlotSummary(selected);
+			if (slots) lines.push(...slotLines(slots, width));
 			const parked = parkedFor(this.#contexts, selected.id);
 			if (parked) {
 				lines.push(

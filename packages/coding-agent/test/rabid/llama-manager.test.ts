@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import type { AgentSession } from "@rabid/coding-agent/session/agent-session";
 import {
+	activeModel,
 	fetchManagerState,
 	formatManagerStatus,
 	forceClearVram,
 	loadPreset,
+	localSlotSummary,
 	setServerRunning,
 	switchToLocalModel,
 } from "@rabid/coding-agent/rabid/llama-manager";
-import type { LlamaManagerState } from "@rabid/coding-agent/rabid/llama-manager";
+import type { LlamaManagerModel, LlamaManagerState } from "@rabid/coding-agent/rabid/llama-manager";
 
 let manager: ReturnType<typeof Bun.serve>;
 let router: ReturnType<typeof Bun.serve>;
@@ -238,5 +240,53 @@ describe("llama manager client", () => {
 		expect(report).toContain("rabid: llama-rabid/alpha");
 		expect(report).toContain("alpha *  loaded active");
 		expect(report).toContain("alpha.auto");
+	});
+});
+
+describe("localSlotSummary", () => {
+	const live = async (): Promise<LlamaManagerModel> => {
+		const fixture = (await Bun.file(`${import.meta.dir}/../fixtures/llama-manager-state-2slots.json`).json()) as LlamaManagerState;
+		return activeModel(fixture)!;
+	};
+
+	it("summarises the live manager's two idle slots", async () => {
+		const model = await live();
+		const slot_state = model.slot_state!.map((slot, i) => ({ ...slot, tokens: i === 0 ? 15_014 : 4_014 }));
+		expect(localSlotSummary({ ...model, slot_state })).toEqual({
+			slots: 2,
+			requested: 2,
+			busy: 0,
+			queued: 0,
+			cut: false,
+			rows: [
+				{ id: 0, busy: false, tokens: 15_014, nCtx: 160_000, pct: 9 },
+				{ id: 1, busy: false, tokens: 4_014, nCtx: 160_000, pct: 3 },
+			],
+		});
+	});
+
+	it("reports queue and cut slots", async () => {
+		const summary = localSlotSummary({ ...(await live()), busy: 1, waiting: 4, queued: 3, slots_requested: 3 });
+		expect(summary?.queued).toBe(3);
+		expect(summary?.cut).toBe(true);
+	});
+
+	it("does not derive a queue from waiting and busy (slots still prefilling)", async () => {
+		const model = await live();
+		const slot_state = model.slot_state!.map(slot => ({ ...slot, busy: true }));
+		expect(localSlotSummary({ ...model, slot_state, busy: 0, waiting: 2, queued: 0 })?.queued).toBe(0);
+		expect(localSlotSummary({ ...model, busy: 0, waiting: 5, queued: null })?.queued).toBe(0);
+	});
+
+	it("returns nothing when the manager reported no slot data or the model is not loaded", async () => {
+		const { slots: _s, slot_state: _r, busy: _b, waiting: _w, queued: _u, slots_requested: _q, ...bare } = await live();
+		expect(localSlotSummary(bare)).toBeUndefined();
+		expect(localSlotSummary({ ...(await live()), status: "unloaded" })).toBeUndefined();
+		expect(localSlotSummary(undefined)).toBeUndefined();
+	});
+
+	it("keeps unknown tokens null instead of faking zero", async () => {
+		const summary = localSlotSummary({ ...(await live()), slot_state: [{ id: 0, busy: false, tokens: null, n_ctx: 160_000 }] });
+		expect(summary?.rows[0]).toEqual({ id: 0, busy: false, tokens: null, nCtx: 160_000, pct: null });
 	});
 });

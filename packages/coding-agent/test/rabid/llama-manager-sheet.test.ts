@@ -179,4 +179,74 @@ describe("LlamaManagerSheet", () => {
 		expect(text.length).toBeGreaterThan(0);
 		sheet.dispose();
 	});
+
+	it("renders one context bar per slot, the queue and the cut warning for the live manager state", async () => {
+		const live = (await Bun.file(`${import.meta.dir}/../fixtures/llama-manager-state-2slots.json`).json()) as LlamaManagerState;
+		const active = live.models.find(model => model.active)!;
+		state = {
+			...live,
+			models: live.models.map(model =>
+				model === active
+					? {
+							...model,
+							busy: 1,
+							waiting: 3,
+							queued: 2,
+							slots_requested: 4,
+							slot_state: model.slot_state!.map(slot => ({
+								...slot,
+								busy: slot.id === 0,
+								tokens: slot.id === 0 ? 15_014 : 4_014,
+							})),
+						}
+					: model,
+			),
+		};
+		const sheet = new LlamaManagerSheet(host().value);
+		await sheet.ready;
+		const text = textOf(sheet.render(140));
+		expect(text).toContain("slot 0  ");
+		expect(text).toContain("15K / 160K · 9%  generating");
+		expect(text).toContain("slot 1  ");
+		expect(text).toContain("4K / 160K · 3%  idle");
+		expect(text).toContain("queued 2");
+		expect(text).toContain("launched with 4 slots, engine serves 2");
+		sheet.dispose();
+	});
+
+	it("renders idle slots without a queue or warning for the live manager state", async () => {
+		state = (await Bun.file(`${import.meta.dir}/../fixtures/llama-manager-state-2slots.json`).json()) as LlamaManagerState;
+		const sheet = new LlamaManagerSheet(host().value);
+		await sheet.ready;
+		const text = textOf(sheet.render(140));
+		expect(text).toContain("slot 1  ");
+		expect(text).toContain("idle");
+		expect(text).not.toContain("queued");
+		expect(text).not.toContain("launched with");
+		sheet.dispose();
+	});
+
+	it("shows no queue while both slots are prefilling (busy rows, waiting 2, queued 0)", async () => {
+		const live = (await Bun.file(`${import.meta.dir}/../fixtures/llama-manager-state-2slots.json`).json()) as LlamaManagerState;
+		state = {
+			...live,
+			models: live.models.map(model =>
+				model.active
+					? {
+							...model,
+							busy: 0,
+							waiting: 2,
+							queued: 0,
+							slot_state: model.slot_state!.map(slot => ({ ...slot, busy: true })),
+						}
+					: model,
+			),
+		};
+		const sheet = new LlamaManagerSheet(host().value);
+		await sheet.ready;
+		const text = textOf(sheet.render(140));
+		expect(text).toContain("generating");
+		expect(text).not.toContain("queued");
+		sheet.dispose();
+	});
 });

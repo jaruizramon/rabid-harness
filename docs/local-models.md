@@ -233,6 +233,13 @@ Choose Nemotron for live English dictation. It processes new audio in 160 ms chu
 In Tern, click the microphone beside Send, speak when **Recording · Stop** appears, then click Stop to finish the draft. This button never submits automatically. Keyboard dictation still follows `stt.submitTrigger`.
 
 
+## Slots: do two local agents run at once? (`/llama`, Agent Hub)
+
+The llama manager reports the slots the engine really serves (`slots`), the `--parallel` it was launched with (`slots_requested`), one row per slot (`slot_state`: tokens resident, capacity, busy) and the request queue (`busy`, `waiting`, and `queued` — requests no slot has taken yet). Fields the manager or engine does not report are simply not drawn.
+
+- `/llama` shows, under the loaded model, one context-fill bar per slot (`slot 0  ██░░░░░░░░░░░░░░░░░░  15K / 160K · 9%  idle`), `queued N` from the manager's `queued` field (a slot still prefilling is busy, not queued), and a warning when the engine cut the slots (`launched with 4 slots, engine serves 2 — state of the others did not fit VRAM; lower context per slot and reload`). It uses the sheet's own refresh; there is no second poller.
+- The Agent Hub header adds `local: <model> · N slots · B busy · K local agents`, which turns into `2 local agents share 1 slot — they run one at a time` when more local agents are running than slots. See [`agent-hub.md`](agent-hub.md).
+
 ## llama-server preset switching (`/preset`)
 
 `/preset` routes through llama-manager (default `http://127.0.0.1:8090`, override with `RABID_LLAMA_MANAGER`) and checks the router's preset list (`RABID_LLAMA_ROUTER`, default `http://127.0.0.1:8080`):

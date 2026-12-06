@@ -30,7 +30,9 @@ The roster updates from the session's agent registry and progress events. Its re
 - assigned task or current activity;
 - cost, active time or elapsed span, request count, tool-call count, and tokens.
 
-The header aggregates status and usage across measured agents. Press `t` to switch between the operationally ordered flat roster and a parent/child tree. Press `/` to filter agents by id or display name.
+The header aggregates status and usage across measured agents. When a local model is loaded in the llama manager and at least one agent (running, or parked with a live session) uses a `llama-rabid`/`local-llama` model, a line under the totals reads `local: qwen4-35b-a3b-uncensored · 2 slots · 0 busy · 2 local agents`. When more local agents are running than the engine has slots, it turns into a warning: `2 local agents share 1 slot — they run one at a time`. Slot counts come from the manager's `slots`/`busy` fields and are polled every ~2 s only while the Hub is open; if the manager is unreachable or reports no slot data, the line shows only what is known (or is omitted). Collab guests never show it.
+
+Press `t` to switch between the operationally ordered flat roster and a parent/child tree. Press `/` to filter agents by id or display name.
 
 On a wide terminal, the selected agent's inspector appears beside the roster. On a narrow terminal, press `Tab` to replace the roster with it. The inspector adds:
 

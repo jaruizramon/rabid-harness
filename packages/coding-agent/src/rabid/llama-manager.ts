@@ -30,6 +30,25 @@ export interface LlamaManagerModel {
 	readonly path?: string;
 	readonly file?: string;
 	readonly tags?: readonly string[];
+	/** Slots the engine really serves (loaded models only; absent for engines without a probe). */
+	readonly slots?: number | null;
+	/** `--parallel` the process was launched with; above `slots` means the engine cut slots to fit VRAM. */
+	readonly slots_requested?: number | null;
+	/** One row per slot; `tokens` is the context resident in the slot, `null` when unknown. */
+	readonly slot_state?: ReadonlyArray<LlamaManagerSlot> | null;
+	/** Slots generating a reply now. */
+	readonly busy?: number | null;
+	/** Open requests including those a slot already took. */
+	readonly waiting?: number | null;
+	/** Open requests no slot has taken yet; the only queue figure to show. */
+	readonly queued?: number | null;
+}
+
+export interface LlamaManagerSlot {
+	readonly id: number;
+	readonly busy: boolean;
+	readonly tokens: number | null;
+	readonly n_ctx: number | null;
 }
 
 export interface LlamaManagerGpu {
@@ -138,6 +157,78 @@ export function isModelLoading(model: LlamaManagerModel | undefined): boolean {
 export function activeModel(state: LlamaManagerState | undefined): LlamaManagerModel | undefined {
 	if (!state) return undefined;
 	return state.models.find(model => model.active) ?? state.models.find(model => model.id === state.active);
+}
+
+export interface LocalSlotRow {
+	readonly id: number;
+	readonly busy: boolean;
+	readonly tokens: number | null;
+	readonly nCtx: number | null;
+	/** Context fill 0-100, or null when tokens or capacity is unknown. */
+	readonly pct: number | null;
+}
+
+export interface LocalSlotSummary {
+	/** Slots the engine serves. */
+	readonly slots: number;
+	/** Slots the process was launched with, when reported. */
+	readonly requested: number | null;
+	readonly rows: readonly LocalSlotRow[];
+	/** Generating replies now, when reported. */
+	readonly busy: number | null;
+	/** Requests no slot has taken yet (the manager's `queued`); 0 when absent. */
+	readonly queued: number;
+	/** True when the engine cut slots (`requested > slots`). */
+	readonly cut: boolean;
+}
+
+/**
+ * Slot facts for a loaded local model, or undefined when the manager did not
+ * report any (not loaded, older manager, engine without a probe). Every surface
+ * renders from this so none invents a zero.
+ */
+export function localSlotSummary(model: LlamaManagerModel | undefined): LocalSlotSummary | undefined {
+	if (!model || model.status !== "loaded") return undefined;
+	const slots = typeof model.slots === "number" && model.slots > 0 ? model.slots : undefined;
+	const state = Array.isArray(model.slot_state) ? model.slot_state : undefined;
+	if (slots === undefined && !state?.length) return undefined;
+	const rows = (state ?? []).map((slot): LocalSlotRow => {
+		const tokens = typeof slot.tokens === "number" ? slot.tokens : null;
+		const nCtx = typeof slot.n_ctx === "number" && slot.n_ctx > 0 ? slot.n_ctx : null;
+		return {
+			id: slot.id,
+			busy: slot.busy === true,
+			tokens,
+			nCtx,
+			pct: tokens !== null && nCtx !== null ? Math.min(100, Math.round((tokens / nCtx) * 100)) : null,
+		};
+	});
+	const requested = typeof model.slots_requested === "number" ? model.slots_requested : null;
+	const busy = typeof model.busy === "number" ? model.busy : null;
+	const total = slots ?? rows.length;
+	return {
+		slots: total,
+		requested,
+		rows,
+		busy,
+		queued: typeof model.queued === "number" ? Math.max(0, model.queued) : 0,
+		cut: requested !== null && requested > total,
+	};
+}
+
+/** What the Agent Hub needs to say whether local agents run in parallel. */
+export interface LocalRigSnapshot {
+	readonly model: string;
+	readonly slots: number | undefined;
+	readonly busy: number | undefined;
+}
+
+/** One manager read for the Agent Hub; undefined when no local model is loaded. Rejects on manager errors. */
+export async function fetchLocalRigSnapshot(signal?: AbortSignal): Promise<LocalRigSnapshot | undefined> {
+	const model = activeModel(await fetchManagerState(signal));
+	if (!model || model.status !== "loaded") return undefined;
+	const summary = localSlotSummary(model);
+	return { model: model.id, slots: summary?.slots, busy: summary?.busy ?? undefined };
 }
 
 export async function fetchManagerState(signal?: AbortSignal): Promise<LlamaManagerState> {

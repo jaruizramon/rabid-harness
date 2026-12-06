@@ -1,12 +1,14 @@
 import * as fs from "node:fs";
 import type { AgentHubDeps, AgentHubRemote } from "@rabid/tui/overlays/agent-hub";
 import { type AgentCostSnapshot, aggregateCost } from "@rabid/tui/overlays/agent-hub-projection";
+import type { LocalRigSource } from "@rabid/tui/overlays/agent-hub-local";
 import type { AgentTranscriptSource } from "@rabid/tui/overlays/agent-transcript-viewer";
 import type { ObservableSession, SessionObserverRegistry } from "@rabid/tui/overlays/session-observer-registry";
 import { AgentActivityIndex } from "../activity";
 import { getRoleInfo } from "../config/model-roles";
 import type { Settings } from "../config/settings";
 import { IrcBus } from "../irc/bus";
+import { fetchLocalRigSnapshot, LOCAL_PROVIDERS } from "../rabid/llama-manager";
 import { AgentLifecycleManager } from "../registry/agent-lifecycle";
 import { type AgentRef, AgentRegistry, MAIN_AGENT_ID } from "../registry/agent-registry";
 import { registerPersistedSubagents, sessionFileBelongsToRoot } from "../registry/persisted-agents";
@@ -26,6 +28,11 @@ export const agentTranscriptSource: AgentTranscriptSource = {
 	},
 };
 
+const LOCAL_RIG: LocalRigSource = {
+	poll: () => fetchLocalRigSnapshot(),
+	isLocalProvider: provider => LOCAL_PROVIDERS.includes(provider),
+};
+
 /** Host services used by the roster, without exposing runtime implementation to tui. */
 export function createAgentHubRuntime(
 	options: {
@@ -39,7 +46,7 @@ export function createAgentHubRuntime(
 	} = {},
 ): Pick<
 	AgentHubDeps<AgentRef>,
-	"registry" | "lifecycle" | "irc" | "activity" | "manageActivityLive" | "transcript" | "loadPersisted" | "getRoleInfo"
+	"registry" | "lifecycle" | "irc" | "activity" | "manageActivityLive" | "transcript" | "loadPersisted" | "getRoleInfo" | "localRig"
 > {
 	const registry = options.registry ?? AgentRegistry.global();
 	return {
@@ -50,6 +57,8 @@ export function createAgentHubRuntime(
 		manageActivityLive: !options.activity,
 		transcript: agentTranscriptSource,
 		loadPersisted: shouldContinue => registerPersistedSubagents(registry, options.sessionFile, { shouldContinue }),
+		// A collab guest watches the host's agents; the host's rig is not this machine's.
+		localRig: options.remote ? undefined : LOCAL_RIG,
 		getRoleInfo: options.settings ? role => getRoleInfo(role, options.settings!) : undefined,
 	};
 }

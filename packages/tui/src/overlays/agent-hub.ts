@@ -80,6 +80,13 @@ import {
 	treeContinuation,
 	treeMetadataIndent,
 } from "./agent-hub-renderer";
+import {
+	countLocalAgents,
+	type LocalRigNotice,
+	type LocalRigSnapshot,
+	type LocalRigSource,
+	localRigNotice,
+} from "./agent-hub-local";
 import { sanitizeDisplaySingleLine } from "./extensions/display-text";
 import { AgentTranscriptViewer, type AgentTranscriptSource } from "./agent-transcript-viewer";
 import type { AgentRoleDisplay } from "./agent-hub-renderer";
@@ -196,6 +203,7 @@ interface AgentTreeEntry extends TspTreeNode {
 
 /** Refresh cadence for the relative-time column. */
 const AGE_TICK_MS = 5_000;
+const LOCAL_RIG_POLL_MS = 2_000;
 const DATA_CHANGE_RENDER_COALESCE_MS = 100;
 /** Double-tap window for the table's left-left "close hub" gesture. */
 const LEFT_TAP_WINDOW_MS = 500;
@@ -320,6 +328,9 @@ export interface AgentHubDeps<TRecord extends AgentRecordLike = AgentRecordLike>
 	/** Whether observer progress should update live activity rows. */
 	manageActivityLive?: boolean;
 
+	/** Local-rig line source (llama manager); omitted in tests and collab guests. */
+	localRig?: LocalRigSource;
+
 	/** Collab guest: route actions/transcripts to the host instead of local sessions. */
 	remote?: AgentHubRemote;
 }
@@ -400,6 +411,10 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 	#sessionMetrics = new WeakMap<object, { metrics: AgentMetrics | undefined }>();
 	/** Avoid a cadence-time row scan for the common persisted-only roster. */
 	#hasFallbackLiveSessions = false;
+	#localRig: LocalRigSource | undefined;
+	#localRigSnapshot: LocalRigSnapshot | undefined;
+	#localRigTimer: ReturnType<typeof setInterval> | undefined;
+	#localRigInFlight = false;
 	/** On narrow terminals Tab replaces the roster with the selected-agent inspector. */
 	#narrowDetailsOpen = false;
 	/** Pane-local roster hits from the last body render, translated to frame lines after layout. */
@@ -510,6 +525,12 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 			this.#requestRender();
 		}, AGE_TICK_MS);
 		this.#ageTimer.unref?.();
+		this.#localRig = deps.localRig;
+		if (this.#localRig) {
+			void this.#pollLocalRig();
+			this.#localRigTimer = setInterval(() => void this.#pollLocalRig(), LOCAL_RIG_POLL_MS);
+			this.#localRigTimer.unref?.();
+		}
 
 		this.persistedSubagentsReady = this.#remote
 			? Promise.resolve()
@@ -547,6 +568,10 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 		if (this.#ageTimer) {
 			clearInterval(this.#ageTimer);
 			this.#ageTimer = undefined;
+		}
+		if (this.#localRigTimer) {
+			clearInterval(this.#localRigTimer);
+			this.#localRigTimer = undefined;
 		}
 		if (this.#dataChangeTimer) {
 			clearTimeout(this.#dataChangeTimer);
@@ -1134,6 +1159,12 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 			node("row", { gap: "sm", wrap: true, align: "center" }, head, "head"),
 			node("text", { spans: this.#usageSpans(), wrap: "word" }, undefined, "usage"),
 		];
+		const rig = this.#localRigNotice();
+		if (rig) {
+			children.push(
+				node("text", { spans: [span(rig.text, rig.warn ? "warning" : "dim")], wrap: "word" }, undefined, "local-rig"),
+			);
+		}
 		if (this.#agentFilterEditing) {
 			children.push(
 				node(
@@ -1978,6 +2009,8 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 		const counts = this.#statusSummary();
 		const header = `${theme.bold("Roster")}${theme.fg("dim", theme.sep.dot)}${projection}${counts ? theme.fg("dim", theme.sep.dot) + counts : ""}`;
 		const lines = wrapTextWithAnsi(header, Math.max(1, width));
+		const rig = this.#localRigNotice();
+		if (rig) lines.push(...wrapTextWithAnsi(theme.fg(rig.warn ? "warning" : "dim", rig.text), Math.max(1, width)));
 
 		const metrics = this.#aggregate;
 		if (metrics.reportedAgents === 0) {
@@ -2001,6 +2034,35 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 		].join(theme.fg("dim", theme.sep.dot));
 		lines.push(...wrapTextWithAnsi(usage, Math.max(1, width)));
 		return lines;
+	}
+
+	/** One manager read at a time; a failure drops the line rather than showing a stale one. */
+	async #pollLocalRig(): Promise<void> {
+		if (this.#localRigInFlight || this.#disposed || !this.#localRig) return;
+		this.#localRigInFlight = true;
+		let next: LocalRigSnapshot | undefined;
+		try {
+			next = await this.#localRig.poll();
+		} catch {
+			next = undefined;
+		} finally {
+			this.#localRigInFlight = false;
+		}
+		if (this.#disposed) return;
+		const prev = this.#localRigSnapshot;
+		this.#localRigSnapshot = next;
+		if (prev?.model !== next?.model || prev?.slots !== next?.slots || prev?.busy !== next?.busy) this.#requestRender();
+	}
+
+	#localRigNotice(): LocalRigNotice | undefined {
+		const source = this.#localRig;
+		if (!source || !this.#localRigSnapshot) return undefined;
+		const counts = countLocalAgents(
+			this.#registry.list(),
+			id => this.#observableFor(id),
+			provider => source.isLocalProvider(provider),
+		);
+		return localRigNotice(this.#localRigSnapshot, counts);
 	}
 
 	#statusSummary(): string {
