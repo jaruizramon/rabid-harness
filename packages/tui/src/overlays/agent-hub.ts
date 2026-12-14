@@ -88,7 +88,8 @@ import {
 	localRigNotice,
 } from "./agent-hub-local";
 import { sanitizeDisplaySingleLine } from "./extensions/display-text";
-import { AgentTranscriptViewer, type AgentTranscriptSource } from "./agent-transcript-viewer";
+import { AgentTranscriptViewer, type AgentTranscriptSource, sendAgentMessage } from "./agent-transcript-viewer";
+import { AgentSwarmView, type SwarmHost } from "./agent-swarm";
 import type { AgentRoleDisplay } from "./agent-hub-renderer";
 import { fuzzyMatch } from "../fuzzy";
 import { bottomBorder, divider, dividerSplit, PanelRows, row, topBorder, topBorderSplit } from "../chrome/overlay-box";
@@ -118,6 +119,8 @@ const DETAIL_MIN_WIDTH = 34;
 const ROSTER_MIN_WIDTH = 48;
 
 export type AgentHubSection = "agents" | "activity";
+/** `list`: roster/activity sections; `swarm`: every agent as a pane with its own input. */
+export type AgentHubView = "list" | "swarm";
 type ActivityFilter = "all" | "errors" | "responses" | "tools";
 type ActivityScope = "all" | "agent" | "subtree";
 
@@ -291,8 +294,14 @@ export interface AgentHubDeps<TRecord extends AgentRecordLike = AgentRecordLike>
 	transcript: AgentTranscriptSource;
 	/** Register persisted roster entries while the overlay remains alive. */
 	loadPersisted: (shouldContinue: () => boolean) => Promise<void>;
-	/** Keys that toggle the hub closed from inside (app.agents.hub + app.session.observe). */
+	/** Keys that close the hub from inside (app.session.observe). */
 	hubKeys: KeyId[];
+	/** Keys that switch between the list and swarm views (app.agents.hub). */
+	viewKeys?: KeyId[];
+	/** View shown first; `/swarm` opens the swarm view. */
+	initialView?: AgentHubView;
+	/** Orchestrator and `/swarm` worker operations; absent for collab guests. */
+	swarm?: SwarmHost;
 	onDone: () => void;
 	requestRender: () => void;
 	/** Registry supplying the roster. */
@@ -348,6 +357,9 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 	#onDone: () => void;
 	#requestRender: () => void;
 	#hubKeys: KeyId[];
+	#viewKeys: KeyId[];
+	#view: AgentHubView;
+	readonly #swarm: AgentSwarmView;
 	#unsubscribers: Array<() => void> = [];
 	#ageTimer: NodeJS.Timeout | undefined;
 	#dataChangeTimer?: NodeJS.Timeout;
@@ -498,7 +510,25 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 			deps.requestRender();
 		};
 		this.#hubKeys = deps.hubKeys;
+		this.#viewKeys = deps.viewKeys ?? [];
 		this.#remote = deps.remote;
+		this.#swarm = new AgentSwarmView({
+			registry: deps.registry,
+			observers: deps.observers,
+			host: deps.swarm,
+			sendAgent: async (id, text) => {
+				if (this.#remote) this.#remote.chat(id, text);
+				else await sendAgentMessage(this.#lifecycle(), id, text);
+			},
+			openAgent: id => {
+				const ref = this.#registry.get(id);
+				if (ref) this.#activateAgent(ref);
+			},
+			requestRender: () => this.#requestRender(),
+			close: () => this.#onDone(),
+			terminalRows: () => this.#ui.terminal?.rows || process.stdout.rows || 40,
+		});
+		this.#view = deps.initialView ?? "list";
 		this.#loadingPersistedSubagents = !this.#remote && Boolean(deps.sessionFile?.endsWith(".jsonl"));
 		this.#ui =
 			deps.ui ??
@@ -549,6 +579,27 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 						}
 					});
 		this.#refreshRows();
+		this.#swarm.setActive(this.#view === "swarm");
+	}
+
+	/** The view the hub shows; `/swarm` and Alt+A switch it. */
+	get view(): AgentHubView {
+		return this.#view;
+	}
+
+	/** Show `view`, as Alt+A or a `/swarm` deep link into an open hub does. */
+	showView(view: AgentHubView): void {
+		if (this.#view === view) return;
+		this.#view = view;
+		this.#hoveredRow = null;
+		this.#swarm.setActive(view === "swarm");
+		this.#requestRender();
+	}
+
+	/** Focus one swarm pane (a freshly created worker). */
+	focusSwarmPane(id: string): void {
+		this.#swarm.focusPane(id);
+		this.#requestRender();
 	}
 
 	/**
@@ -564,6 +615,7 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 	override dispose(): void {
 		if (this.#disposed) return;
 		this.#disposed = true;
+		this.#swarm.dispose();
 		for (const unsubscribe of this.#unsubscribers.splice(0)) unsubscribe();
 		if (this.#ageTimer) {
 			clearInterval(this.#ageTimer);
@@ -582,6 +634,7 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 
 	override render(width: number): readonly string[] {
 		const termHeight = this.#ui.terminal?.rows || process.stdout.rows || 40;
+		if (this.#view === "swarm") return this.#swarm.render(width).map(line => clampHubLine(line, width));
 		const frame = (
 			this.#section === "activity"
 				? this.#renderActivityTable(width, termHeight)
@@ -597,6 +650,17 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 	}
 
 	handleInput(keyData: string): void {
+		for (const key of this.#viewKeys) {
+			if (matchesKey(keyData, key)) {
+				this.showView(this.#view === "list" ? "swarm" : "list");
+				return;
+			}
+		}
+		if (this.#view === "swarm") {
+			if (this.#hubKeys.some(key => matchesKey(keyData, key))) this.#onDone();
+			else this.#swarm.handleInput(keyData);
+			return;
+		}
 		if (
 			routeSgrMouseInput(keyData, event => {
 				if (event.wheel === null && this.#section === "agents" && this.#split.mode === "split") {
@@ -679,7 +743,8 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 			proseOnlyThinking: this.#proseOnlyThinking,
 			expandThinkingBlocks: this.#expandThinkingBlocks,
 			expandKeys: this.#expandKeys,
-			hubKeys: this.#hubKeys,
+			// Either hub chord closes the whole hub from a transcript.
+			hubKeys: [...this.#hubKeys, ...this.#viewKeys],
 			requestRender: this.#requestRender,
 			onClose: () => this.#closeTranscriptOverlay(viewer),
 			onHubClose: () => {
@@ -716,10 +781,17 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 
 	/** A `picker` is its own sheet: the backend mounts it in `layer` without an `overlay` wrapper. */
 	nativeSheet(cx: DescribeContext): boolean {
-		return cx.supports("picker");
+		return this.#view === "list" && cx.supports("picker");
 	}
 
 	override describe(cx: DescribeContext): NativeNode {
+		// The swarm view is a wire diagram: native terminals get its rows as-is.
+		if (this.#view === "swarm") {
+			if (this.#native && this.#nativeVariant === "swarm") return this.#native;
+			this.#nativeVariant = "swarm";
+			this.#native = overlayCard("rabid.overlay.agentHub", "Agent Hub", [this.#swarm]);
+			return this.#native;
+		}
 		const usePicker = cx.supports("picker");
 		const nativeTree = cx.supports("tree");
 		const meter = cx.supports("meter");
@@ -1162,7 +1234,12 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 		const rig = this.#localRigNotice();
 		if (rig) {
 			children.push(
-				node("text", { spans: [span(rig.text, rig.warn ? "warning" : "dim")], wrap: "word" }, undefined, "local-rig"),
+				node(
+					"text",
+					{ spans: [span(rig.text, rig.warn ? "warning" : "dim")], wrap: "word" },
+					undefined,
+					"local-rig",
+				),
 			);
 		}
 		if (this.#agentFilterEditing) {
@@ -2007,7 +2084,8 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 				? `${active("Flat")}${theme.fg("dim", "/")}${inactive("By parent")}`
 				: `${inactive("Flat")}${theme.fg("dim", "/")}${active("By parent")}`;
 		const counts = this.#statusSummary();
-		const header = `${theme.bold("Roster")}${theme.fg("dim", theme.sep.dot)}${projection}${counts ? theme.fg("dim", theme.sep.dot) + counts : ""}`;
+		const views = `${active("List")}${theme.fg("dim", "/")}${inactive("Swarm")}${this.#viewKeys[0] ? theme.fg("dim", ` ${formatKeyHint(this.#viewKeys[0])}`) : ""}`;
+		const header = `${views}${theme.fg("dim", theme.sep.dot)}${theme.bold("Roster")}${theme.fg("dim", theme.sep.dot)}${projection}${counts ? theme.fg("dim", theme.sep.dot) + counts : ""}`;
 		const lines = wrapTextWithAnsi(header, Math.max(1, width));
 		const rig = this.#localRigNotice();
 		if (rig) lines.push(...wrapTextWithAnsi(theme.fg(rig.warn ? "warning" : "dim", rig.text), Math.max(1, width)));
@@ -2051,7 +2129,8 @@ export class AgentHubOverlayComponent<TRecord extends AgentRecordLike = AgentRec
 		if (this.#disposed) return;
 		const prev = this.#localRigSnapshot;
 		this.#localRigSnapshot = next;
-		if (prev?.model !== next?.model || prev?.slots !== next?.slots || prev?.busy !== next?.busy) this.#requestRender();
+		if (prev?.model !== next?.model || prev?.slots !== next?.slots || prev?.busy !== next?.busy)
+			this.#requestRender();
 	}
 
 	#localRigNotice(): LocalRigNotice | undefined {

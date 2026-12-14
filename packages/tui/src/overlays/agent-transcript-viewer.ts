@@ -172,6 +172,15 @@ function statusBadge(status: AgentStatus): string {
 	}
 }
 
+/**
+ * Message a subagent the way its own input would: revives a parked agent,
+ * steers one mid-turn, prompts an idle one. The message lands in its history.
+ */
+export async function sendAgentMessage(lifecycle: AgentLifecycleLike, id: string, text: string): Promise<void> {
+	const session = await lifecycle.ensureLive(id);
+	await session.prompt(text, { streamingBehavior: "steer" });
+}
+
 export class AgentTranscriptViewer implements Component {
 	#builder: ChatTranscriptBuilder;
 	#browser: TranscriptBrowser;
@@ -618,10 +627,7 @@ export class AgentTranscriptViewer implements Component {
 		if (!lifecycle) return;
 		void (async () => {
 			try {
-				// Revives a parked agent; returns the live session for running/idle.
-				const session = await lifecycle().ensureLive(id);
-				// Steers a mid-turn agent; sends a normal prompt to an idle one.
-				await session.prompt(trimmed, { streamingBehavior: "steer" });
+				await sendAgentMessage(lifecycle(), id, trimmed);
 			} catch (error) {
 				this.#notice = error instanceof Error ? error.message : String(error);
 			}

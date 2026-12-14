@@ -2,6 +2,8 @@
 
 `Alt+S` (`app.swarm`) opens a fullscreen panel that sends **one prompt to several models at once** and streams each answer back side by side — local llama-server models and hosted providers in the same run.
 
+`/swarm` is a different feature: it creates worker subagents and opens the Agent Hub's [swarm view](./agent-hub.md#swarm-view), where an orchestrator pane, one pane per worker and a global input drive real agents.
+
 ## Keys
 
 | Key                     | Action                                                        |

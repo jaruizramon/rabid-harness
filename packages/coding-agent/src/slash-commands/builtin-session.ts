@@ -597,6 +597,17 @@ export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 		},
 	},
 	{
+		name: "swarm",
+		icon: "agents",
+		description: "Create worker subagents and open the swarm view (orchestrator, worker panes, global message)",
+		inlineHint: "[count]",
+		allowArgs: true,
+		handleTui: async (command, runtime) => {
+			clearSubmittedText(runtime);
+			await runtime.ctx.swarmWorkers.start(command.args);
+		},
+	},
+	{
 		name: "branch",
 		aliases: ["rewind"],
 		icon: "branch",

@@ -8,8 +8,9 @@ The Hub also discovers parked subagents from the current session's persisted art
 
 | Input          | Behavior                                                                                       |
 | -------------- | ---------------------------------------------------------------------------------------------- |
-| `Alt+A`        | Open or close Agent Hub through `app.agents.hub`. This opens the roster even when it is empty. |
+| `Alt+A`        | Open Agent Hub through `app.agents.hub`, even when the roster is empty. Inside the Hub, it switches between the list and [swarm](#swarm-view) views. |
 | `Ctrl+S`       | Open or close the same Hub through the legacy `app.session.observe` action.                    |
+| `/swarm [n]`   | Create `n` worker panes (asks when `n` is omitted; `0` adds none) and open the swarm view.     |
 | Double-tap `←` | Open the Hub from an empty main-session editor when the current session has an agent to show.  |
 
 Run `/hotkeys` to see the active chords. Remap either action in `~/.rabid/agent/keybindings.yml`:
@@ -69,6 +70,51 @@ Press `2` for the combined activity log; `1` returns to the roster. The log incl
 - `/` searches the activity log.
 - `Space` toggles following the newest entry; manual selection pauses following.
 - `Esc` clears the search first, then closes the Hub.
+
+## Swarm view
+
+Press `Alt+A` inside the Hub (or run `/swarm`) to switch from the list to the swarm view, where every agent is on screen at once and each has its own input:
+
+- **Orchestrator pane** (top): the main session — its latest transcript lines, its model, and an input that prompts it (or steers a running turn).
+- **Worker panes**: one per live, idle, or parked subagent, plus one per `/swarm` worker that has not started. Each shows the agent's newest transcript lines (messages, tool calls, first line of each tool result), a status line (`● intent… (elapsed · ↓ tokens)` while running), its model and elapsed time in the title rule, and an input. Nested subagents get their own tier below the top-level workers.
+- **Global input** (bottom, `◆ All workers (n) ›`): sends the same message to every worker pane, including parked ones (revived) and `/swarm` workers that have not started (started).
+- **Wires**: every pane hangs off one spine from the orchestrator. While an agent runs, current flows along its wire toward the orchestrator; a sent message travels as a pulse from the orchestrator to the panes it reached, and each recipient's border flashes when it arrives.
+
+Pane inputs use the same delivery as an agent's own transcript input: revive if parked, steer if running, prompt if idle. A failed delivery puts the error on that pane's status line and keeps the text in its input.
+
+### `/swarm` workers
+
+`/swarm 4` (or `/swarm` and answer the prompt) adds four panes named `worker-1`…`worker-4` and opens the swarm view. A worker is only a reserved id until its first message: that message becomes the task of a keep-alive `task` subagent, so no model turn runs before there is work. Messages sent while it starts are delivered once it is live. Workers stay in the swarm view for the session; `/swarm 0` reopens the view without adding any.
+
+### `/worker-model`
+
+Type `/worker-model` in a pane's input to open the model picker (the same list as `/model`) for that pane only:
+
+| Pane         | Effect                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------ |
+| Not started  | The worker starts on the picked model.                                                     |
+| Live/parked  | Session-only model switch for that subagent (revived if parked); the main session is untouched. |
+| Orchestrator | Session-only switch of the main session's model, like `/switch`.                           |
+| Global input | Applies the pick to every worker pane.                                                     |
+
+`/worker-model <selector>` (e.g. `/worker-model deepseek/deepseek-flash`) applies a model without the picker. The outcome appears in the footer.
+
+### Swarm view controls
+
+| Key or input           | Action                                                                  |
+| ---------------------- | ----------------------------------------------------------------------- |
+| `Tab` / `Shift+Tab`    | Next / previous input (orchestrator → workers → global input).          |
+| `↑` / `↓`              | Move to the pane above / below; `↓` from the last row reaches the global input. |
+| `←` / `→` (empty input) | Move to the neighbouring pane in the row.                               |
+| `Enter`                | Send the focused input. On an empty worker input, open that agent.      |
+| `PageUp` / `PageDown`, wheel | Scroll when panes do not fit.                                     |
+| Click                  | Focus a pane's input.                                                   |
+| `Alt+A`                | Back to the list view.                                                  |
+| `Esc`                  | Clear the focused input; when it is empty, close the Hub.               |
+
+Panes shrink their transcript lines to fit the terminal, down to one line, then scroll. Terminals 70 columns or wider get two columns of worker panes with the spine between them. Collab guests see the worker panes and inputs but no orchestrator pane, `/swarm` workers, or `/worker-model`. Tern (native) terminals show the swarm view as its text rows.
+
+The swarm view is unrelated to the `Alt+S` [swarm panel](./swarm.md), which sends one prompt to several models without creating agents.
 
 ## Read and steer a subagent
 

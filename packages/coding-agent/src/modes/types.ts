@@ -42,6 +42,7 @@ import type { AssistantMessageComponent } from "@rabid/tui/chat/assistant-messag
 import type { BashExecutionComponent } from "@rabid/tui/chat/bash-execution";
 import type { CustomEditor } from "@rabid/tui/prompt/custom-editor";
 import type { EvalExecutionComponent } from "@rabid/tui/chat/eval-execution";
+import type { AgentHubView } from "@rabid/tui/overlays/agent-hub";
 import type { HookEditorComponent } from "@rabid/tui/overlays/hook-editor";
 import type { HookInputComponent } from "@rabid/tui/overlays/hook-input";
 import type { HookSelectorComponent, HookSelectorOptions } from "@rabid/tui/overlays/hook-selector";
@@ -50,6 +51,7 @@ import type { StatusLineComponent } from "@rabid/tui/status-line";
 import type { ToolExecutionHandle } from "@rabid/tui/chat/tool-execution";
 import type { TranscriptContainer } from "@rabid/tui/chrome/transcript-container";
 import type { EventController } from "./controllers/event-controller";
+import type { SwarmWorkersController } from "./controllers/swarm-workers-controller";
 import type { LoopConditionConfig, LoopLimitRuntime } from "@rabid/tui/status-line/loop";
 import type { ContextUsage } from "@rabid/tui/status-line/types";
 import type { OAuthManualInputManager } from "./oauth-manual-input";
@@ -118,12 +120,18 @@ export interface SelectOnlyModelSelectorOptions {
 	onSelect: (selector: string) => void | Promise<void>;
 	/** `provider/id` initially highlighted in the picker. */
 	currentSelector?: string;
+	/** Where focus goes when the picker closes; default: the editor. */
+	restoreFocus?: () => void;
 }
 
 export interface AgentHubOpenOptions {
 	requireContent?: boolean;
 	armCloseTap?: boolean;
 	initialSection?: "agents" | "activity";
+	/** `swarm` opens (or switches an open hub to) the swarm view. */
+	initialView?: AgentHubView;
+	/** Swarm pane to focus, e.g. the first worker `/swarm` created. */
+	focusPane?: string;
 }
 
 export interface InteractiveModeContext {
@@ -541,6 +549,8 @@ export interface InteractiveModeContext {
 	showAgentHub(options?: AgentHubOpenOptions): void;
 	/** Open the swarm panel (`Alt+S`): one prompt fanned out to several local/hosted models. */
 	showSwarmPanel(): void;
+	/** `/swarm` workers and the orchestrator operations behind the Agent Hub's swarm view. */
+	readonly swarmWorkers: SwarmWorkersController;
 	resetObserverRegistry(): void;
 
 	// Input handling

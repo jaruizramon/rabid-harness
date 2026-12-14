@@ -838,7 +838,8 @@ export class SelectorController {
 			if (this.#openMenus.get(menuKind) !== menu) return;
 			menu.handle?.hide();
 			this.#releaseMenu(menuKind, menu);
-			this.focusActiveEditorArea();
+			if (selectOnly?.restoreFocus) selectOnly.restoreFocus();
+			else this.focusActiveEditorArea();
 			this.ctx.ui.requestRender();
 		};
 		const isCurrent = () => this.#openMenus.get(menuKind) === menu;
@@ -2479,15 +2480,17 @@ export class SelectorController {
 		const reuseOpenHub = (): boolean => {
 			const open = this.#openMenus.get("agent-hub")?.component;
 			if (!this.#focusOpenMenu("agent-hub")) return false;
-			if (options?.initialSection && open instanceof AgentHubOverlayComponent)
-				open.showSection(options.initialSection);
+			if (open instanceof AgentHubOverlayComponent) {
+				if (options?.initialSection) open.showSection(options.initialSection);
+				if (options?.initialView) open.showView(options.initialView);
+				if (options?.focusPane) open.focusSwarmPane(options.focusPane);
+			}
 			return true;
 		};
 		if (reuseOpenHub()) return;
-		const hubKeys = [
-			...this.ctx.keybindings.getKeys("app.agents.hub"),
-			...this.ctx.keybindings.getKeys("app.session.observe"),
-		];
+		// Inside the hub, app.agents.hub switches list ⇄ swarm; app.session.observe closes it.
+		const viewKeys = this.ctx.keybindings.getKeys("app.agents.hub");
+		const hubKeys = this.ctx.keybindings.getKeys("app.session.observe");
 		let menu: OpenMenu | undefined;
 		let closed = false;
 
@@ -2516,6 +2519,10 @@ export class SelectorController {
 			}),
 			observers,
 			hubKeys,
+			viewKeys,
+			initialView: options?.initialView,
+			// Collab guests drive the host's agents; the swarm host is this process's session.
+			swarm: this.ctx.collabGuest ? undefined : this.ctx.swarmWorkers,
 			expandKeys: this.ctx.keybindings.getKeys("app.tools.expand"),
 			initialSection: options?.initialSection,
 			onDone: done,
@@ -2550,6 +2557,7 @@ export class SelectorController {
 			// Prime the detector before the first frame when the editor's double-←
 			// gesture opened the hub, so the next single ← dismisses it.
 			if (options?.armCloseTap) hub.armCloseTap();
+			if (options?.focusPane) hub.focusSwarmPane(options.focusPane);
 			menu = this.#claimMenu("agent-hub");
 			this.#mountMenu(menu, hub, () => this.#showFullscreenMenu(hub));
 		};

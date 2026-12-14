@@ -2868,6 +2868,11 @@ export class AgentSession implements SettingsScope {
 		return this.#agentId;
 	}
 
+	/** The tool session this session's own tools run against; UI-driven spawns (`/swarm`) reuse it. */
+	get toolSession(): ToolSession | undefined {
+		return this.#evalToolSession;
+	}
+
 	/** Dequeue the next HARD forced tool choice for the upcoming LLM call, dropping
 	 *  (and rejecting) one whose named tool is no longer active. */
 	#nextHardToolChoice(): ToolChoice | undefined {

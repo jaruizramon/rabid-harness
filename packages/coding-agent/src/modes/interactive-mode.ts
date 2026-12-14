@@ -291,6 +291,7 @@ import { SelectorController } from "./controllers/selector-controller";
 import { SessionFocusController } from "./controllers/session-focus-controller";
 import { SSHCommandController } from "./controllers/ssh-command-controller";
 import { SwarmController } from "./controllers/swarm-controller";
+import { SwarmWorkersController } from "./controllers/swarm-workers-controller";
 import { TanCommandController } from "./controllers/tan-command-controller";
 import { TodoCommandController } from "./controllers/todo-command-controller";
 import { imageReferenceHyperlink, setImageBlobWriter } from "@rabid/tui/prompt/image-references";
@@ -1699,6 +1700,7 @@ export class InteractiveMode implements InteractiveModeContext {
 	readonly #inputController: InputController;
 	readonly #selectorController: SelectorController;
 	readonly #swarmController: SwarmController;
+	readonly swarmWorkers: SwarmWorkersController;
 	readonly #focusController: SessionFocusController;
 	get viewSession(): AgentSession {
 		// Optional: a constructor that threw after binding editor callbacks leaves
@@ -2107,6 +2109,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#liveCommandController = new LiveCommandController(this);
 		this.#selectorController = new SelectorController(this);
 		this.#swarmController = new SwarmController(this);
+		this.swarmWorkers = new SwarmWorkersController(this);
 		this.#focusController = new SessionFocusController(this);
 		this.#inputController = new InputController(this);
 		this.collabController = new CollabController(this);
