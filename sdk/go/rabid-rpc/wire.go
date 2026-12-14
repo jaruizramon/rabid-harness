@@ -2522,7 +2522,7 @@ type SessionState struct {
 	ThinkingLevel *ThinkingLevel `json:"thinkingLevel,omitempty"`
 	IsStreaming   bool           `json:"isStreaming"`
 	IsCompacting  bool           `json:"isCompacting"`
-	// CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header.
+	// CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header. Absent while the watchdog is disabled (`caibi.enabled`, the default).
 	Caibi                 *CaibiVerdict `json:"caibi,omitempty"`
 	SteeringMode          QueueMode     `json:"steeringMode"`
 	FollowUpMode          QueueMode     `json:"followUpMode"`

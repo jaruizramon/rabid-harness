@@ -1676,7 +1676,7 @@ class Chat {
 		this.subEl.textContent = `${status} · ${shortPath(this.worker?.cwd, info.home)}`;
 
 		const chips = [];
-		if (s)
+		if (s?.caibi)
 			chips.push(
 				h("span", { class: `chip caibi${s.caibi === "bitchslapping" ? " on" : ""}`, text: "CAIBI" }),
 			);

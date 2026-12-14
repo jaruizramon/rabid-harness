@@ -110,7 +110,7 @@ export const stateDefs = {
 		isCompacting: absentAs("boolean", false),
 		"caibi?": doc(
 			"CaibiVerdict",
-			"CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header.",
+			"CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header. Absent while the watchdog is disabled (`caibi.enabled`, the default).",
 		),
 		steeringMode: absentAs("QueueMode", "one-at-a-time"),
 		followUpMode: absentAs("QueueMode", "one-at-a-time"),

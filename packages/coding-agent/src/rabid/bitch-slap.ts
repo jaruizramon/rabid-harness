@@ -241,6 +241,14 @@ export class BitchSlapWatchdog {
 		return this.#stuck ? "bitchslapping" : "nah";
 	}
 
+	/** Forget the held state, so a re-enabled watchdog starts from a clean slate. */
+	reset(): void {
+		this.#signature = undefined;
+		this.#stuck = false;
+		this.#slaps = 0;
+		this.#assistantsAtSlap = 0;
+	}
+
 	/** Decide; the same stuck state gets one soft slap, then one hard one, then silence. */
 	evaluate(state: BitchSlapState): { slap: boolean; text?: string; reason?: BitchSlapReason; hard?: boolean } {
 		const decision = detectBitchSlap(state);

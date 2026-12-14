@@ -22,6 +22,7 @@ import { modelsAreEqual } from "@rabid/catalog/models";
 import { $env, isRecord, logger, Snowflake, toError } from "@rabid/utils";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
 import { BITCH_SLAP_INTERVAL_MS, BitchSlapWatchdog } from "../../rabid/bitch-slap";
+import { cfgCaibiEnabled } from "../../rabid/settings";
 import {
 	type ExtensionAskDialogQuestion,
 	type ExtensionAskDialogResult,
@@ -1348,6 +1349,11 @@ async function runBitchSlap(session: AgentSession, watchdog: BitchSlapWatchdog):
 		);
 	const decision = watchdog.evaluate({
 		messages: session.agent.state.messages,
+	if (session.isDisposed) return;
+	if (!cfgCaibiEnabled.get(session.settings)) {
+		watchdog.reset();
+		return;
+	}
 		isStreaming: session.isStreaming,
 		incompleteTasks: openTasks.length,
 		openTasks,
@@ -2096,7 +2102,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					})),
 					contextUsage: session.getContextUsage(),
 					goal: session.getGoalModeState() ?? null,
-					caibi: bitchSlap.verdict(),
+					caibi: cfgCaibiEnabled.get(session.settings) ? bitchSlap.verdict() : undefined,
 				};
 				return success(id, "get_state", state);
 			}

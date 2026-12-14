@@ -1,19 +1,22 @@
 import type { ApiKeyResolver } from "@rabid/ai";
+import { resolveApiKeyOnce } from "@rabid/ai/auth-retry";
 import { transcribeAudio } from "@rabid/ai/transcription";
 import type { Api, Model } from "@rabid/catalog/types";
+import { isAnthropicOAuthToken } from "@rabid/catalog/utils";
 import { AudioCapture } from "@rabid/natives";
 import type { ModelBrowserRegistry } from "@rabid/tui/overlays/model-browser";
 import { logger } from "@rabid/utils";
 import { resolveRoleChain } from "../config/model-resolver";
 import { roleCandidatePool } from "../config/model-roles";
 import { type Settings, settings } from "../config/settings";
-import { type SttStreamHandle, sttClient } from "./asr-client";
+import { type SttStreamHandle, type SttStreamOptions, sttClient } from "./asr-client";
+import { startClaudeVoiceStream } from "./claude-voice-stream";
 import { downloadSttModel, isSttModelCached } from "./downloader";
 import { resolveSttModelSpec, type SttModelKey } from "./models";
 import { evaluateSubmitTrigger } from "./submit-trigger";
 import { encodePcm16Wav, floatToPcm16 } from "./wav";
 
-import { cfgSttLanguage, cfgSttSubmitTrigger } from "./settings";
+import { cfgSttLanguage, cfgSttProvider, cfgSttSubmitTrigger, type SttProvider } from "./settings";
 
 export type SttState = "idle" | "recording" | "transcribing";
 
@@ -41,6 +44,17 @@ interface CaptureHandle {
 
 type CaptureFactory = (onAudio: (error: Error | null, samples: Float32Array) => void) => CaptureHandle;
 
+/** Opens a live stream; `onError` reports a failure that kills it before stop(). */
+type StreamOpener = (options: SttStreamOptions, onError: (message: string) => void) => SttStreamHandle;
+
+/** Model API each pinned engine draws from the dictation role; `auto` takes the role as configured. */
+const PROVIDER_API: Record<SttProvider, Api | undefined> = {
+	auto: undefined,
+	local: "local-inference",
+	cloud: "openai-transcriptions",
+	claude: undefined,
+};
+
 interface SttRegistry extends ModelBrowserRegistry {
 	resolver(model: Model<Api>, sessionId?: string): ApiKeyResolver;
 }
@@ -51,7 +65,7 @@ export interface STTControllerDependencies {
 	getSessionId?: () => string;
 }
 
-/** Coordinates native microphone capture with streaming local or buffered cloud transcription. */
+/** Coordinates native microphone capture with streaming local, buffered cloud, or streaming Claude transcription. */
 export class STTController {
 	#state: SttState = "idle";
 	#resolvedModelKey: SttModelKey | null = null;
@@ -154,10 +168,16 @@ export class STTController {
 		}
 	}
 
+	/** The dictation model for the configured engine (`stt.provider`): the role chain within that engine's API. */
 	#resolveModel(): Model<Api> | undefined {
 		if (!this.#registry) return undefined;
-		const pool = roleCandidatePool("dictation", this.#settings, this.#registry);
-		return resolveRoleChain("dictation", this.#settings, pool)[0]?.model;
+		const api = PROVIDER_API[cfgSttProvider.get(this.#settings)];
+		let pool = roleCandidatePool("dictation", this.#settings, this.#registry);
+		if (api) pool = pool.filter(model => model.api === api);
+		const chained = resolveRoleChain("dictation", this.#settings, pool)[0]?.model;
+		// A pinned cloud engine takes any available transcription model when the role names none;
+		// a pinned local engine falls back to the default on-device tier (resolveSttModelSpec).
+		return chained ?? (api === "openai-transcriptions" ? pool[0] : undefined);
 	}
 
 	#resolveModelKey(model = this.#resolveModel()): SttModelKey {
@@ -218,7 +238,18 @@ export class STTController {
 	}
 
 	async #startWith(editor: SttTarget, options: SttCallbacks, signal: AbortSignal): Promise<void> {
+		const provider = cfgSttProvider.get(this.#settings);
+		if (provider === "claude") {
+			await this.#startClaude(editor, options, signal);
+			return;
+		}
 		let model = this.#resolveModel();
+		if (provider === "cloud" && !model) {
+			options.showWarning(
+				"No cloud speech-to-text model is available. Add an OpenAI-compatible transcription provider (e.g. openai/whisper-1) or switch engines with /voice local|claude.",
+			);
+			return;
+		}
 		if (model?.api === "openai-transcriptions") {
 			this.#startBuffered(editor, options, model);
 			return;
@@ -244,7 +275,45 @@ export class STTController {
 			modelKey = await this.#ensureDeps(options, startModelKey, signal);
 			if (!modelKey || signal.aborted) return;
 		}
-		await this.#startStreaming(editor, options, modelKey);
+		const localKey = modelKey;
+		await this.#startStreaming(editor, options, localKey, streamOptions =>
+			sttClient.startStream(localKey, streamOptions),
+		);
+	}
+
+	// ── Claude streaming ────────────────────────────────────────────
+
+	async #startClaude(editor: SttTarget, options: SttCallbacks, signal: AbortSignal): Promise<void> {
+		const accessToken = await this.#claudeAccessToken(options, signal);
+		if (!accessToken || signal.aborted) return;
+		await this.#startStreaming(editor, options, "claude", (streamOptions, onError) =>
+			startClaudeVoiceStream({ ...streamOptions, accessToken, onError }),
+		);
+	}
+
+	/** Claude.ai OAuth bearer from the `anthropic` provider credentials; API keys are refused by the service. */
+	async #claudeAccessToken(options: SttCallbacks, signal: AbortSignal): Promise<string | undefined> {
+		const anthropic = this.#registry?.getAvailable("all").find(model => model.provider === "anthropic");
+		let token: string | undefined;
+		if (anthropic && this.#registry) {
+			try {
+				token = await resolveApiKeyOnce(this.#registry.resolver(anthropic, this.#getSessionId?.()), signal);
+			} catch (err) {
+				if (signal.aborted) return undefined;
+				logger.debug("stt: Claude credential lookup failed", {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+		if (token && isAnthropicOAuthToken(token)) return token;
+		if (!signal.aborted) {
+			options.showWarning(
+				token
+					? "Claude dictation needs a Claude.ai subscription login, not an API key. Run /login anthropic, or switch engines with /voice local|cloud."
+					: "Claude dictation needs a Claude.ai login. Run /login anthropic, or switch engines with /voice local|cloud.",
+			);
+		}
+		return undefined;
 	}
 
 	async #stop(options: SttCallbacks): Promise<void> {
@@ -378,32 +447,39 @@ export class STTController {
 		return this.#streamCommitted ? ` ${normalized}` : normalized;
 	}
 
-	async #startStreaming(editor: SttTarget, options: SttCallbacks, modelKey: SttModelKey): Promise<void> {
+	async #startStreaming(editor: SttTarget, options: SttCallbacks, label: string, open: StreamOpener): Promise<void> {
 		const language = cfgSttLanguage.get(this.#settings);
 		this.#streamEditor = editor;
 		this.#streamCallbacks = options;
 		this.#streamCommitted = false;
 		this.#streamUtterance = "";
 		this.#streamAbort = new AbortController();
-		const stream = sttClient.startStream(modelKey, {
-			language: language || undefined,
-			signal: this.#streamAbort.signal,
-			onPartial: text => {
-				if (this.#disposed || this.#state !== "recording") return;
-				this.#streamEditor?.setVolatileText(this.#prefixed(text));
+		const stream = open(
+			{
+				language: language || undefined,
+				signal: this.#streamAbort.signal,
+				onPartial: text => {
+					if (this.#disposed || this.#state !== "recording") return;
+					this.#streamEditor?.setVolatileText(this.#prefixed(text));
+				},
+				onSegment: text => {
+					if (this.#disposed) return;
+					const prefixed = this.#prefixed(text);
+					if (prefixed) {
+						this.#streamEditor?.commitVolatileText(prefixed);
+						this.#streamCommitted = true;
+						this.#streamUtterance += prefixed;
+					} else {
+						this.#streamEditor?.clearVolatileText();
+					}
+				},
 			},
-			onSegment: text => {
-				if (this.#disposed) return;
-				const prefixed = this.#prefixed(text);
-				if (prefixed) {
-					this.#streamEditor?.commitVolatileText(prefixed);
-					this.#streamCommitted = true;
-					this.#streamUtterance += prefixed;
-				} else {
-					this.#streamEditor?.clearVolatileText();
-				}
+			message => {
+				if (this.#disposed || this.#stream !== stream || this.#state !== "recording") return;
+				logger.error("STT stream failed", { stream: label, error: message });
+				this.#abortStream(stream, options, message);
 			},
-		});
+		);
 		this.#stream = stream;
 		let recorder: CaptureHandle;
 		try {
@@ -411,21 +487,7 @@ export class STTController {
 				if (this.#disposed || this.#stream !== stream || this.#state !== "recording") return;
 				if (error) {
 					logger.error("Native microphone capture failed", { error: error.message });
-					const activeRecorder = this.#streamRecorder;
-					this.#streamRecorder = null;
-					try {
-						activeRecorder?.stop();
-					} catch (cause) {
-						logger.debug("stt: microphone cleanup failed", {
-							error: cause instanceof Error ? cause.message : String(cause),
-						});
-					}
-					this.#streamAbort?.abort(error);
-					stream.cancel();
-					this.#streamEditor?.clearVolatileText();
-					this.#cleanupStream();
-					this.#setState("idle", options);
-					options.showWarning(error.message);
+					this.#abortStream(stream, options, error.message, error);
 					return;
 				}
 				stream.pushAudio(samples);
@@ -440,7 +502,26 @@ export class STTController {
 		}
 		this.#streamRecorder = recorder;
 		this.#setState("recording", options);
-		logger.debug("STT live recording started", { modelKey });
+		logger.debug("STT live recording started", { stream: label });
+	}
+
+	/** End a live capture that failed mid-recording (microphone or stream): stop the mic, drop the volatile text, warn. */
+	#abortStream(stream: SttStreamHandle, options: SttCallbacks, message: string, cause?: Error): void {
+		const recorder = this.#streamRecorder;
+		this.#streamRecorder = null;
+		try {
+			recorder?.stop();
+		} catch (err) {
+			logger.debug("stt: microphone cleanup failed", {
+				error: err instanceof Error ? err.message : String(err),
+			});
+		}
+		this.#streamAbort?.abort(cause ?? new Error(message));
+		stream.cancel();
+		this.#streamEditor?.clearVolatileText();
+		this.#cleanupStream();
+		this.#setState("idle", options);
+		options.showWarning(message);
 	}
 
 	async #stopStreaming(options: SttCallbacks): Promise<void> {

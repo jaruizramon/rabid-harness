@@ -263,6 +263,7 @@ import { JobsSheet } from "@rabid/tui/overlays/jobs-panel";
 import { SkillMessageComponent } from "@rabid/tui/chat/skill-message";
 import { StatusLineComponent } from "@rabid/tui/status-line";
 import { BITCH_SLAP_INTERVAL_MS, BitchSlapWatchdog } from "../rabid/bitch-slap";
+import { cfgCaibiEnabled } from "../rabid/settings";
 import { CompactionRummagePanel } from "../rabid/compaction-rummage-panel";
 import { TokenRatePanel } from "../rabid/token-rate-panel";
 import { statusLineHost } from "./status-line-host";
@@ -1394,6 +1395,10 @@ export class InteractiveMode implements InteractiveModeContext {
 	#runBitchSlap(): void {
 		const session = this.viewSession;
 		if (session.isDisposed) return;
+		if (!cfgCaibiEnabled.get(this.settings)) {
+			this.#bitchSlap.reset();
+			return;
+		}
 		const openTasks = session
 			.getTodoPhases()
 			.flatMap(phase =>
@@ -1960,7 +1965,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			mode: () => this.#rabidModeForPanel(),
 			reasoning: () => this.#reasoningForPanel(),
 			context: () => this.#contextForPanel(),
-			slap: () => this.#bitchSlap.verdict(),
+			slap: () => (cfgCaibiEnabled.get(this.settings) ? this.#bitchSlap.verdict() : undefined),
 		});
 		this.#bitchSlapTimer = setInterval(() => this.#runBitchSlap(), BITCH_SLAP_INTERVAL_MS);
 		this.#rummagePanel = new CompactionRummagePanel({

@@ -487,7 +487,7 @@ export interface SessionState {
 	thinkingLevel?: ThinkingLevel;
 	isStreaming?: boolean;
 	isCompacting?: boolean;
-	/** CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header. */
+	/** CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header. Absent while the watchdog is disabled (`caibi.enabled`, the default). */
 	caibi?: CaibiVerdict;
 	steeringMode?: QueueMode;
 	followUpMode?: QueueMode;

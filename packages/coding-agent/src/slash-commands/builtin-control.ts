@@ -1,8 +1,84 @@
+import { isAnthropicOAuthToken } from "@rabid/catalog/utils";
 import { runPauseScreen } from "@rabid/tui/overlays/pause-screen";
+import type { Settings } from "../config/settings";
+import { cfgCaibiEnabled } from "../rabid/settings";
+import type { AgentSession } from "../session/agent-session";
+import { cfgSttEnabled, cfgSttProvider, STT_PROVIDER_VALUES, type SttProvider } from "../stt/settings";
 import { clearSubmittedText } from "./helpers/draft";
 import { shutdownHandlerTui } from "./builtin-lifecycle";
 import { commandConsumed, errorMessage, usage } from "./helpers/parse";
 import type { SlashCommandSpec } from "./types";
+
+const CAIBI_USAGE = "Usage: /caibi [on|off|status]";
+
+/** Applies a `/caibi` argument; `undefined` for an unknown one. */
+function applyCaibiCommand(settings: Settings, args: string): string | undefined {
+	const arg = args.trim().toLowerCase();
+	if (arg === "status") return `CAIBI watchdog is ${cfgCaibiEnabled.get(settings) ? "on" : "off"}.`;
+	if (arg !== "" && arg !== "toggle" && arg !== "on" && arg !== "off") return undefined;
+	const enabled = arg === "on" || (arg !== "off" && !cfgCaibiEnabled.get(settings));
+	cfgCaibiEnabled.set(settings, enabled);
+	return enabled
+		? "CAIBI watchdog on: every 30s it checks for loops and stalls with open todos and slaps the agent back on track."
+		: "CAIBI watchdog off.";
+}
+
+const VOICE_USAGE = `Usage: /voice [on|off|status|${STT_PROVIDER_VALUES.join("|")}]`;
+
+const VOICE_ENGINE_LABEL: Record<SttProvider, string> = {
+	auto: "auto (dictation model role)",
+	local: "local (on-device)",
+	cloud: "cloud (transcription API)",
+	claude: "Claude (Anthropic voice_stream)",
+};
+
+function isSttProvider(value: string): value is SttProvider {
+	return (STT_PROVIDER_VALUES as readonly string[]).includes(value);
+}
+
+/** Why the Claude engine cannot run with the session's credentials, if it cannot. */
+async function claudeVoiceCredentialProblem(session: AgentSession): Promise<string | undefined> {
+	let token: string | undefined;
+	try {
+		token = await session.modelRegistry.getApiKeyForProvider("anthropic", session.sessionId);
+	} catch {
+		token = undefined;
+	}
+	if (token && isAnthropicOAuthToken(token)) return undefined;
+	return token
+		? "Claude dictation needs a Claude.ai subscription login, not an API key: run /login anthropic."
+		: "Claude dictation needs a Claude.ai login: run /login anthropic.";
+}
+
+/**
+ * `/voice [on|off|status|auto|local|cloud|claude]`: bare toggles speech-to-text
+ * (`stt.enabled`); an engine name selects `stt.provider` and turns it on. Both persist.
+ */
+async function applyVoiceCommand(session: AgentSession, settings: Settings, args: string): Promise<string | undefined> {
+	const arg = args.trim().toLowerCase();
+	const describe = () =>
+		`Speech-to-text is ${cfgSttEnabled.get(settings) ? "on" : "off"} · engine: ${VOICE_ENGINE_LABEL[cfgSttProvider.get(settings)]}.`;
+	if (arg === "status") return describe();
+	let enabled: boolean;
+	if (isSttProvider(arg)) {
+		cfgSttProvider.set(settings, arg);
+		enabled = true;
+	} else if (arg === "" || arg === "toggle" || arg === "on" || arg === "off") {
+		enabled = arg === "on" || (arg !== "off" && !cfgSttEnabled.get(settings));
+	} else {
+		return undefined;
+	}
+	cfgSttEnabled.set(settings, enabled);
+	if (!enabled) return "Speech-to-text off.";
+	const parts = [
+		`Speech-to-text on · engine: ${VOICE_ENGINE_LABEL[cfgSttProvider.get(settings)]}. Hold the push-to-talk key (space by default) to talk.`,
+	];
+	if (cfgSttProvider.get(settings) === "claude") {
+		const problem = await claudeVoiceCredentialProblem(session);
+		if (problem) parts.push(problem);
+	}
+	return parts.join(" ");
+}
 
 export const BUILTIN_CONTROL_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 	{
@@ -70,6 +146,51 @@ export const BUILTIN_CONTROL_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 
 			// If a prompt was provided, pass it through as input
 			if (prompt) return { prompt };
+		},
+	},
+	{
+		name: "voice",
+		icon: "voice",
+		description: "Toggle speech-to-text dictation or pick its engine (local, cloud, Claude)",
+		acpInputHint: `[on|off|status|${STT_PROVIDER_VALUES.join("|")}]`,
+		subcommands: [
+			{ name: "on", description: "Enable dictation" },
+			{ name: "off", description: "Disable dictation" },
+			{ name: "status", description: "Show dictation state and engine" },
+			{ name: "auto", description: "Engine: follow the dictation model role" },
+			{ name: "local", description: "Engine: on-device model (audio stays local)" },
+			{ name: "cloud", description: "Engine: OpenAI-compatible transcription API" },
+			{ name: "claude", description: "Engine: Anthropic voice_stream (Claude.ai login)" },
+		],
+		subcommandOptional: true,
+		allowArgs: true,
+		getTuiAutocompleteDescription: runtime =>
+			`Dictation: ${cfgSttEnabled.get(runtime.ctx.settings) ? "on" : "off"} · ${cfgSttProvider.get(runtime.ctx.settings)}`,
+		handle: async (command, runtime) => {
+			const output = await applyVoiceCommand(runtime.session, runtime.settings, command.args);
+			if (!output) return usage(VOICE_USAGE, runtime);
+			await runtime.output(output);
+			return commandConsumed();
+		},
+	},
+	{
+		name: "caibi",
+		icon: "hammer",
+		description: "Toggle the CAIBI watchdog that slaps a looping or stalled agent",
+		acpInputHint: "[on|off|status]",
+		subcommands: [
+			{ name: "on", description: "Enable the watchdog" },
+			{ name: "off", description: "Disable the watchdog" },
+			{ name: "status", description: "Show whether the watchdog is on" },
+		],
+		subcommandOptional: true,
+		allowArgs: true,
+		getTuiAutocompleteDescription: runtime => `CAIBI: ${cfgCaibiEnabled.get(runtime.ctx.settings) ? "on" : "off"}`,
+		handle: async (command, runtime) => {
+			const output = applyCaibiCommand(runtime.settings, command.args);
+			if (!output) return usage(CAIBI_USAGE, runtime);
+			await runtime.output(output);
+			return commandConsumed();
 		},
 	},
 	{

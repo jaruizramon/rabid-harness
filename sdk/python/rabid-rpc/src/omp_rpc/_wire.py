@@ -648,7 +648,7 @@ class SessionState:
     is_streaming: bool = False
     is_compacting: bool = False
     caibi: CaibiVerdict | None = None
-    """CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header."""
+    """CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header. Absent while the watchdog is disabled (`caibi.enabled`, the default)."""
     steering_mode: QueueMode = "one-at-a-time"
     follow_up_mode: QueueMode = "one-at-a-time"
     interrupt_mode: InterruptMode = "immediate"

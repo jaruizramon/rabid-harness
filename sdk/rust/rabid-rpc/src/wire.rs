@@ -3067,7 +3067,7 @@ pub struct SessionState {
 	pub is_streaming: bool,
 	#[serde(rename = "isCompacting", default = "default_session_state_is_compacting")]
 	pub is_compacting: bool,
-	/// CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header.
+	/// CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header. Absent while the watchdog is disabled (`caibi.enabled`, the default).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub caibi: Option<CaibiVerdict>,
 	#[serde(rename = "steeringMode", default = "default_session_state_steering_mode")]

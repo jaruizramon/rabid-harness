@@ -153,7 +153,7 @@ export interface RpcSessionState {
 	thinkingLevel: ThinkingLevel | undefined;
 	isStreaming: boolean;
 	isCompacting: boolean;
-	/** CAIBI watchdog verdict: "bitchslapping" while a stuck state holds the rainbow. */
+	/** CAIBI watchdog verdict: "bitchslapping" while a stuck state holds the rainbow. Absent while `caibi.enabled` is off. */
 	caibi?: "nah" | "bitchslapping";
 	steeringMode: "all" | "one-at-a-time";
 	followUpMode: "all" | "one-at-a-time";

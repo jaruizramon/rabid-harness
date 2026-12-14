@@ -232,6 +232,22 @@ Choose Nemotron for live English dictation. It processes new audio in 160 ms chu
 
 In Tern, click the microphone beside Send, speak when **Recording · Stop** appears, then click Stop to finish the draft. This button never submits automatically. Keyboard dictation still follows `stt.submitTrigger`.
 
+#### Dictation engines and `/voice`
+
+`stt.provider` picks where dictation is transcribed; `/voice` sets it and `stt.enabled` from the composer (both persist):
+
+| Command | Effect |
+| --- | --- |
+| `/voice` | Toggle speech-to-text on or off |
+| `/voice on` / `/voice off` | Enable / disable |
+| `/voice status` | Show state and engine |
+| `/voice auto` | Engine follows `modelRoles.dictation` (default) |
+| `/voice local` | On-device model from the table above; audio stays on the machine |
+| `/voice cloud` | OpenAI-compatible transcription API (e.g. `openai/whisper-1`), buffered and sent on release |
+| `/voice claude` | Anthropic's streaming `voice_stream` service, the one behind Claude Code's `/voice` |
+
+An engine argument also turns dictation on. The Claude engine authenticates with the `anthropic` provider's Claude.ai OAuth login (`/login anthropic`); an Anthropic API key is refused by the service, and `/voice claude` says so up front. Audio streams as 16 kHz mono PCM while you hold the push-to-talk key; words spoken before the connection opens (about 2 s) are buffered, not dropped. Transcription does not use Claude message quota. A dropped connection or service error ends the recording with a warning and keeps text already committed.
+
 
 ## Slots: do two local agents run at once? (`/llama`, Agent Hub)
 

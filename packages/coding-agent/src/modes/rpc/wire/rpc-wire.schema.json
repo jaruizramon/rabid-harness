@@ -2554,7 +2554,7 @@
 				},
 				"caibi": {
 					"$ref": "#/$defs/CaibiVerdict",
-					"description": "CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header."
+					"description": "CAIBI watchdog verdict: `bitchslapping` while a stuck state holds the rainbow label in the header. Absent while the watchdog is disabled (`caibi.enabled`, the default)."
 				},
 				"steeringMode": {
 					"$ref": "#/$defs/QueueMode",
