@@ -162,8 +162,8 @@ Important edge behavior from runtime:
 
 ### Model
 
-- `{ id?, type: "set_model", provider: string, modelId: string }`
-- `{ id?, type: "cycle_model" }`
+- `{ id?, type: "set_model", provider: string, modelId: string, temporary?: boolean }`: with `temporary: true` the switch lasts for this session only and the saved model roles stay unchanged (the TUI model picker's behaviour)
+- `{ id?, type: "cycle_model", direction?: "forward" | "backward" }` (default `"forward"`)
 - `{ id?, type: "get_available_models" }`
 
 `get_available_models` waits for background model discovery before returning. `set_model` also waits when the requested model is not already in the available catalog; it returns the selected `Model` or a `Model not found: <provider>/<modelId>` failure.
@@ -224,6 +224,12 @@ correlate it via `id`. Ordering across concurrent commands is not guaranteed
 ### Session
 
 - `{ id?, type: "get_session_stats" }`
+- `{ id?, type: "get_usage_report" }` → `data: { reports, stats, currentProvider?, activeAccount?, now }`: `/usage` as data. `reports` are the providers' usage and limit reports (windows, amounts, reset times; `raw` dropped), `stats` this session's token, cache and cost totals.
+- `{ id?, type: "list_sessions", scope?: "project" | "all" }` → `data: { sessions, current? }`: saved sessions for a `/resume` picker, pinned first, then newest; `project` (default) lists the session's directory, `all` every project. Each entry is `{ path, id, cwd, title?, firstMessage, modified, messageCount, status? }` (`modified` in ms since epoch, `firstMessage` up to 400 characters); `current` is the session file in use. Reopen one with `switch_session`.
+- `{ id?, type: "chart_table", header: string[], rows: string[][] }` → `data: { svg? }`: the chart the TUI draws under a numeric table (`tui.autoGraph: always`, the local plan), as SVG whose colors are figure tokens (`var(--fg)`, `var(--c1)`…) for the client to resolve; `svg` is absent when the table is not worth charting. Clients that draw figures launch the harness with `--rpc-figures`, which offers ```svg figures and table charts in the system prompt (and not Mermaid).
+- `{ id?, type: "get_swarm_models" }` → the models a swarm can use, `{ selector, local, loaded, … }` each.
+- `{ id?, type: "swarm_run", prompt: string, selectors: string[], maxTokens?, thinkingBudget? }`: one prompt to several models at once (the TUI's Alt+S); answers stream as `swarm_event` frames (`source: "client"`) and stay out of the conversation. The agent's own `swarm` tool runs arrive as `swarm_event` with `source: "tool"`.
+- `{ id?, type: "swarm_abort" }`: stop the running swarm.
 - `{ id?, type: "export_html", outputPath?: string }`
 - `{ id?, type: "switch_session", sessionPath: string, provider?: string, modelId?: string }`
 - `{ id?, type: "branch", entryId: string }`

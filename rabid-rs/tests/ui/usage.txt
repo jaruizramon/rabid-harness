@@ -1,0 +1,12 @@
+# /usage opens the usage sheet (provider limits + session totals); Esc closes it.
+wait-text think:
+type /usage
+key enter
+wait-text This session
+expect-text Usage
+expect-text cache read
+expect-text cost
+expect-input 
+shot {out}/usage.png
+key esc
+wait-gone This session

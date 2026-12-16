@@ -1,0 +1,23 @@
+# Ctrl+click opens links: bare URLs (also in code) and Markdown links; a
+# plain click does not.
+wait-text think:
+frame {"type": "message_start", "message": {"role": "assistant", "content": [{"type": "text", "text": "The server is up: jobfinder-server (pid 51114), bound to:\n\nat `http://100.73.157.51:4173`.\n\nDocs are on [the project wiki](https://example.org/wiki/jobs) and plain text here."}]}}
+wait-text the project wiki
+wait 1
+press left the project wiki
+release left
+wait 0.6
+expect-no-text Opening
+key-down ctrl
+press left http://100.73.157.51:4173
+release left
+wait 0.3
+expect-opened http://100.73.157.51:4173
+wait 0.6
+press left the project wiki
+release left
+wait 0.3
+key-up ctrl
+expect-opened https://example.org/wiki/jobs
+expect-no-selection
+shot {out}/links.png

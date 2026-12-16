@@ -111,6 +111,17 @@ export const frameDefs = {
 		{ type: "'btw_record'", record: "BtwHistoryRecord" },
 		"Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins.",
 	),
+	SwarmEvent: doc(
+		{
+			type: "'swarm_event'",
+			source: doc("'client' | 'tool'", "A `swarm_run` of this host, or a run of the agent's `swarm` tool."),
+			event: doc(
+				JSON_OBJECT,
+				"`kind`: `start` (prompt, selectors, models, budgets), `delta` (selector, delta), `answer` (selector, status, text, error?) or `finish`.",
+			),
+		},
+		"Progress of a swarm run.",
+	),
 	CommandOutputEvent: doc({ type: "'command_output'", text: "string" }, "Output of a builtin slash command."),
 	SessionInfoUpdateEvent: doc(
 		{ type: "'session_info_update'", "title?": "string", sessionId: "string" },

@@ -78,6 +78,7 @@ Argument handling:
 | `--config <file>` | Load an extra `config.yml`-style overlay for this run (repeatable). |
 | `--session-dir <dir>` | Directory for session storage and lookup. |
 | `--no-session` | Don't save the session (ephemeral). |
+| `--rpc-figures` | RPC mode: the client draws ```svg figures and table charts, so the system prompt offers them (and not Mermaid). |
 
 #### Session history
 

@@ -1,0 +1,31 @@
+# Swarm panel (Alt+S, /swarm): checklist, streamed answers, close.
+wait-text think:
+key alt+s
+wait-text One prompt to several models
+wait-text of
+expect-text Run
+shot {out}/setup.png
+key esc
+wait-gone One prompt to several models
+
+type /swarm
+key enter
+wait-text One prompt to several models
+# A run streamed by the agent's swarm tool (frames as the harness sends them).
+frame {"type":"swarm_event","source":"tool","event":{"kind":"start","prompt":"Name a prime","selectors":["a/one","b/two"],"models":[],"budgets":{"context":0,"thinking":0,"answer":64}}}
+wait-text the agent's swarm is running
+frame {"type":"swarm_event","source":"tool","event":{"kind":"delta","selector":"a/one","delta":"Seven"}}
+frame {"type":"swarm_event","source":"tool","event":{"kind":"delta","selector":"a/one","delta":" is prime."}}
+wait-text Seven is prime.
+expect-text streaming
+frame {"type":"swarm_event","source":"tool","event":{"kind":"answer","selector":"a/one","status":"done","text":"Seven is prime."}}
+frame {"type":"swarm_event","source":"tool","event":{"kind":"answer","selector":"b/two","status":"error","text":"","error":"rate limited"}}
+frame {"type":"swarm_event","source":"tool","event":{"kind":"finish"}}
+wait-text Clear answers
+expect-text done
+expect-text rate limited
+shot {out}/answers.png
+click-text Clear answers
+wait-gone Seven is prime.
+key esc
+wait-gone One prompt to several models

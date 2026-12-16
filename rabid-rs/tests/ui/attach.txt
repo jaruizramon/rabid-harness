@@ -1,0 +1,22 @@
+# Attachments: files dropped on the window become chips above the composer
+# (image thumbnail or file badge, size, ×). Sending is not exercised: it would
+# spend a model call.
+wait-text think:
+drop {root}/tests/ui/fixtures/swatch.png
+wait-text swatch.png
+expect-text image
+drop {root}/tests/ui/fixtures/notes.md
+wait-text notes.md
+expect-text file · read by the agent
+shot {out}/chips.png
+click-id attachment-remove
+wait-gone swatch.png
+expect-text notes.md
+drop {root}/tests/ui/fixtures/missing.txt
+wait-text missing.txt: No such file
+
+# A sent message shows its images as thumbnails in the bubble.
+frame {"type": "message_start", "message": {"role": "user", "content": [{"type": "text", "text": "what colours are in this swatch?"}, {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAwCAIAAAAuKetIAAAAUklEQVR4nO3PAQnAQADEsBvs/ZuZwMkIDw010Gf73u3mzq7WgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA9gPg4ANZo+Xl0QAAAABJRU5ErkJggg=="}]}}
+wait 1.5
+wait 0.5
+shot {out}/bubble.png

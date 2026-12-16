@@ -1,0 +1,28 @@
+# Empty pane: type a directory or pick one with Browse…, then open it.
+wait-text think:
+click-id pane-menu
+wait-text Split right
+click-text Split right
+wait-text Open a conversation
+expect-text Browse…
+
+# The directory field takes focus on click and can be edited.
+click-id dir-field
+key ctrl+a
+key backspace
+type /usr/share
+wait 0.3
+expect-field /usr/share
+shot {out}/typed.png
+
+# Browse… result lands in the field (the chooser itself is the OS's).
+pick-folder /etc
+wait 0.3
+expect-field /etc
+shot {out}/picked.png
+
+# Enter opens a session there.
+key enter
+wait-gone Open a conversation
+wait-text /etc
+shot {out}/opened.png

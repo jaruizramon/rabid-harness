@@ -1,0 +1,38 @@
+[package]
+name = "rabid-ui"
+description = "The rabid desktop UI on Bevy: the rabid web design, split panes, live artifacts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = [
+   "3d",
+   "ui",
+   "png",
+   "jpeg",
+   "webp",
+   "gif",
+   "system_clipboard",
+   "multi_threaded",
+   "x11",
+   "wayland",
+   "tonemapping_luts",
+] }
+serde_json.workspace = true
+crossbeam-channel.workspace = true
+rabid-agent-rpc.workspace = true
+rabid-artifacts.workspace = true
+rabid-scene3d.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
+# The text layout Bevy draws with (same version as bevy_text): hit-testing and
+# highlight shapes for selecting transcript text.
+parley = { version = "0.11", default-features = false, features = ["std"] }
+notify = "8"
+fontdb = "0.24"
+resvg = { version = "0.48", default-features = false, features = ["text", "system-fonts"] }
+rfd = "0.18.0"
+base64.workspace = true
+arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }

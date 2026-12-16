@@ -897,6 +897,13 @@ export interface CreateAgentSessionOptions {
 	 */
 	tuiTranscript?: boolean;
 	/**
+	 * An RPC client that draws figures itself (`--rpc-figures`, the desktop
+	 * app): the system prompt offers ```svg figures and table charts, which it
+	 * renders, and not Mermaid, which it does not. Overrides `tuiTranscript`'s
+	 * visuals. Default: undefined.
+	 */
+	figureClient?: boolean;
+	/**
 	 * Name the unnamed session from the operator's messages once each reply begins
 	 * (see `title.generator`). Only the interactive TUI sets this; ignored for subagents. Default: false.
 	 */
@@ -2163,6 +2170,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	const agentKind: AgentKind = isSubagentSession ? SUB_AGENT_RULE_NAME : MAIN_AGENT_RULE_NAME;
 	// Visuals (Mermaid, SVG figures, table charts) are drawn only in the top-level TUI transcript.
 	const tuiTranscript = options.tuiTranscript === true && !isSubagentSession;
+	const figureClient = options.figureClient === true && !isSubagentSession;
 	const resolvedAgentName = (options.agentName ?? agentKind).trim().toLowerCase();
 
 	// Discover rules and bucket them in one pass to avoid repeated scans over large rule sets.
@@ -4094,9 +4102,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				includeModelInPrompt: cfgIncludeModelInPrompt.get(settings),
 				personality: agentKind === "sub" ? "none" : cfgPersonality.get(settings),
 				subagent: agentKind === "sub",
-				renderMermaid: tuiTranscript && cfgTuiRenderMermaid.get(settings),
-				renderSvg: tuiTranscript && cfgTuiRenderSvg.get(settings),
-				autoGraph: tuiTranscript && cfgTuiAutoGraph.get(settings) !== "off",
+				renderMermaid: figureClient ? false : tuiTranscript && cfgTuiRenderMermaid.get(settings),
+				renderSvg: figureClient || (tuiTranscript && cfgTuiRenderSvg.get(settings)),
+				autoGraph: figureClient || (tuiTranscript && cfgTuiAutoGraph.get(settings) !== "off"),
 				reactions: agentKind === "main" && options.hasUI === true && cfgTuiReactions.get(settings),
 				activeRepoContext,
 			});

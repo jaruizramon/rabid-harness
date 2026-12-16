@@ -70,6 +70,8 @@ export interface Args {
 	version?: boolean;
 	mode?: Mode;
 	noSession?: boolean;
+	/** `--rpc-figures`: the RPC client draws ```svg figures and table charts (the desktop app). */
+	rpcFigures?: boolean;
 	sessionDir?: string;
 	providerSessionId?: string;
 	providerPromptCacheKey?: string;
@@ -354,6 +356,8 @@ export function parseArgs(inputArgs: string[], extensionFlags?: Map<string, { ty
 			result.fromCodex = true;
 		} else if (arg === "--no-session") {
 			result.noSession = true;
+		} else if (arg === "--rpc-figures") {
+			result.rpcFigures = true;
 		} else if (arg === "--no-tools") {
 			result.noTools = true;
 		} else if (arg === "--no-lsp") {

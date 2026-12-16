@@ -823,6 +823,9 @@ function ephemeralMaxTokensRejection(model: Model): string | undefined {
 	return undefined;
 }
 
+/** How often an idle session re-reads a local model's served context window. */
+const SERVED_CONTEXT_POLL_MS = 10_000;
+
 export class AgentSession implements SettingsScope {
 	readonly agent: Agent;
 	readonly sessionManager: SessionManager;
@@ -2651,6 +2654,7 @@ export class AgentSession implements SettingsScope {
 		this.#watchWorkspaceAndPowerSettings();
 		this.#watchSessionSettings();
 		this.#watchModelAvailabilitySettings();
+		this.#watchServedContextWindow();
 	}
 
 	/** Registers teardown to run when this session is disposed (e.g. handle listeners bound to it). */
@@ -2864,13 +2868,13 @@ export class AgentSession implements SettingsScope {
 		return this.#asyncJobManager;
 	}
 
-	getAgentId(): string | undefined {
-		return this.#agentId;
-	}
-
 	/** The tool session this session's own tools run against; UI-driven spawns (`/swarm`) reuse it. */
 	get toolSession(): ToolSession | undefined {
 		return this.#evalToolSession;
+	}
+
+	getAgentId(): string | undefined {
+		return this.#agentId;
 	}
 
 	/** Dequeue the next HARD forced tool choice for the upcoming LLM call, dropping
@@ -11203,6 +11207,25 @@ export class AgentSession implements SettingsScope {
 	 * request triggers the load, idle sleep releases it again), so the discovery-time
 	 * window can stay stale for the whole session. Re-read what the backend actually
 	 * serves each turn and follow it: the session matches the manager's allocation. */
+	/** While idle on a local model whose manager can resize it (llama.cpp, LM
+	 * Studio), re-read the served window every few seconds so the status line
+	 * follows a reload done in the manager without waiting for the next prompt.
+	 * A loopback probe, skipped while a turn streams. */
+	#watchServedContextWindow(): void {
+		let inFlight = false;
+		const timer = setInterval(() => {
+			const model = this.model;
+			if (inFlight || this.#isDisposed || this.isStreaming || !model) return;
+			if (!this.#modelRegistry.hasLazyRuntimeMetadata?.(model.provider)) return;
+			inFlight = true;
+			void this.#syncServedContextWindow().finally(() => {
+				inFlight = false;
+			});
+		}, SERVED_CONTEXT_POLL_MS);
+		timer.unref?.();
+		this.#disposers.push(() => clearInterval(timer));
+	}
+
 	async #syncServedContextWindow(): Promise<void> {
 		const model = this.model;
 		if (!model || this.#isDisposed) return;
@@ -11239,7 +11262,12 @@ export class AgentSession implements SettingsScope {
 		// never maps it), so routing it through `#emitSessionEvent` would only
 		// add an extension-delivery await inside every model switch — including
 		// retry-fallback on the error path.
-		if (isChanging) {
+		// The same model at a new served window (the manager resized it) changes
+		// what the status line and compaction measure against: tell them too.
+		const resized =
+			currentModel !== undefined &&
+			(currentModel.contextWindow !== model.contextWindow || currentModel.maxTokens !== model.maxTokens);
+		if (isChanging || resized) {
 			this.#emit({ type: "model_changed" });
 		}
 

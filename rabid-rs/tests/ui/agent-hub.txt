@@ -1,0 +1,32 @@
+# Agent hub (Alt+A, /agents, the status chip): list, steer dialog, close.
+wait-text think:
+key alt+a
+wait-text Agents
+wait-text No subagents
+key esc
+wait-gone No subagents
+
+subagents {root}/tests/ui/fixtures/subagents.json
+wait-text 1 running
+click-id agents-chip
+wait-text explore #0
+expect-text Map the RPC login flow
+expect-text → grep get_login_providers
+expect-text task #1
+expect-text completed
+expect-text failed
+expect-text 18.2k tok
+shot {out}/hub.png
+click-text Steer
+wait-text Steer ScoutA
+key esc
+wait-gone Steer ScoutA
+expect-text explore #0
+key esc
+wait-gone explore #0
+
+type /agents
+key enter
+wait-text explore #0
+key esc
+wait-gone explore #0

@@ -822,6 +822,66 @@ class SessionStats:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class SwarmModel:
+    selector: str
+    provider: str
+    id: str
+    local: bool
+    loaded: bool
+    description: str
+    context_window: float | None
+    max_output_tokens: float | None
+    note: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class UsageStatistics:
+    input: float
+    output: float
+    cache_read: float
+    cache_write: float
+    total_tokens: float
+    orchestration_input: float
+    orchestration_output: float
+    orchestration_cache_read: float
+    premium_requests: float
+    cost: float
+    subagent_cost: float
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class SessionListEntry:
+    path: str
+    id: str
+    cwd: str
+    first_message: str
+    modified: float
+    """ms since epoch: last conversational message, else file mtime."""
+    message_count: int
+    title: str | None = None
+    status: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class SessionListResult:
+    sessions: tuple[SessionListEntry, ...]
+    current: str | None = None
+    """The session file this RPC session is on now."""
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class UsageReportResult:
+    """`/usage` as data."""
+    reports: tuple[JsonObject, ...]
+    """Provider usage and limit reports (`UsageReport` without `raw`)."""
+    stats: UsageStatistics
+    now: float
+    """Server clock (ms since epoch) for countdowns to `resetsAt`."""
+    current_provider: str | None = None
+    active_account: JsonValue | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class MessagesPage:
     messages: tuple[AgentMessage, ...]
     total_messages: int
@@ -1362,6 +1422,16 @@ class BtwRecordEvent:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class SwarmEvent:
+    """Progress of a swarm run."""
+    type: Literal["swarm_event"] = "swarm_event"
+    source: Literal["client", "tool"]
+    """A `swarm_run` of this host, or a run of the agent's `swarm` tool."""
+    event: JsonObject
+    """`kind`: `start` (prompt, selectors, models, budgets), `delta` (selector, delta), `answer` (selector, status, text, error?) or `finish`."""
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class CommandOutputEvent:
     """Output of a builtin slash command."""
     type: Literal["command_output"] = "command_output"
@@ -1588,6 +1658,28 @@ class NegotiateProtocolResult:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class GetSwarmModelsResult:
+    models: tuple[SwarmModel, ...]
+    preferred: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class SwarmRunResult:
+    selectors: tuple[str, ...]
+    """Models that started."""
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class SwarmAbortResult:
+    aborted: bool
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class ChartTableResult:
+    svg: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class LogoutResult:
     remaining_source: str | None = None
 
@@ -1614,7 +1706,7 @@ RpcAgentEvent: TypeAlias = AgentStartEvent | AgentEndEvent | TurnStartEvent | Tu
 """A session event, discriminated by `type`; `set_event_filter` selects which are sent."""
 
 
-RpcNotification: TypeAlias = ReadyEvent | PromptResultEvent | SessionSettledEvent | ExtensionError | ExtensionUiRequest | AvailableCommandsUpdateEvent | SubagentLifecycleEvent | SubagentProgressEvent | SubagentEvent | LivePhaseEvent | LiveLevelsEvent | LiveTranscriptEvent | LiveEndEvent | BtwDeltaEvent | BtwRecordEvent | CommandOutputEvent | SessionInfoUpdateEvent | ConfigUpdateEvent | RpcFrameErrorEvent | RpcAgentEvent | UnknownNotification
+RpcNotification: TypeAlias = ReadyEvent | PromptResultEvent | SessionSettledEvent | ExtensionError | ExtensionUiRequest | AvailableCommandsUpdateEvent | SubagentLifecycleEvent | SubagentProgressEvent | SubagentEvent | LivePhaseEvent | LiveLevelsEvent | LiveTranscriptEvent | LiveEndEvent | BtwDeltaEvent | BtwRecordEvent | CommandOutputEvent | SwarmEvent | SessionInfoUpdateEvent | ConfigUpdateEvent | RpcFrameErrorEvent | RpcAgentEvent | UnknownNotification
 """Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`."""
 
 
@@ -2120,6 +2212,71 @@ def parse_session_stats(value: object, path: str = "SessionStats") -> SessionSta
         credits=optional(payload, "credits", parse_session_credits, path),
         routed_models=optional(payload, "routedModels", record(decode_float), path),
         context_usage=optional(payload, "contextUsage", parse_context_usage, path),
+    )
+
+
+def parse_swarm_model(value: object, path: str = "SwarmModel") -> SwarmModel:
+    payload = expect_object(value, path)
+    return SwarmModel(
+        selector=required(payload, "selector", decode_str, path),
+        provider=required(payload, "provider", decode_str, path),
+        id=required(payload, "id", decode_str, path),
+        local=required(payload, "local", decode_bool, path),
+        loaded=required(payload, "loaded", decode_bool, path),
+        description=required(payload, "description", decode_str, path),
+        context_window=required(payload, "contextWindow", nullable(decode_float), path),
+        max_output_tokens=required(payload, "maxOutputTokens", nullable(decode_float), path),
+        note=optional(payload, "note", decode_str, path),
+    )
+
+
+def parse_usage_statistics(value: object, path: str = "UsageStatistics") -> UsageStatistics:
+    payload = expect_object(value, path)
+    return UsageStatistics(
+        input=required(payload, "input", decode_float, path),
+        output=required(payload, "output", decode_float, path),
+        cache_read=required(payload, "cacheRead", decode_float, path),
+        cache_write=required(payload, "cacheWrite", decode_float, path),
+        total_tokens=required(payload, "totalTokens", decode_float, path),
+        orchestration_input=required(payload, "orchestrationInput", decode_float, path),
+        orchestration_output=required(payload, "orchestrationOutput", decode_float, path),
+        orchestration_cache_read=required(payload, "orchestrationCacheRead", decode_float, path),
+        premium_requests=required(payload, "premiumRequests", decode_float, path),
+        cost=required(payload, "cost", decode_float, path),
+        subagent_cost=required(payload, "subagentCost", decode_float, path),
+    )
+
+
+def parse_session_list_entry(value: object, path: str = "SessionListEntry") -> SessionListEntry:
+    payload = expect_object(value, path)
+    return SessionListEntry(
+        path=required(payload, "path", decode_str, path),
+        id=required(payload, "id", decode_str, path),
+        cwd=required(payload, "cwd", decode_str, path),
+        first_message=required(payload, "firstMessage", decode_str, path),
+        modified=required(payload, "modified", decode_float, path),
+        message_count=required(payload, "messageCount", decode_int, path),
+        title=optional(payload, "title", decode_str, path),
+        status=optional(payload, "status", decode_str, path),
+    )
+
+
+def parse_session_list_result(value: object, path: str = "SessionListResult") -> SessionListResult:
+    payload = expect_object(value, path)
+    return SessionListResult(
+        sessions=required(payload, "sessions", array(parse_session_list_entry), path),
+        current=optional(payload, "current", decode_str, path),
+    )
+
+
+def parse_usage_report_result(value: object, path: str = "UsageReportResult") -> UsageReportResult:
+    payload = expect_object(value, path)
+    return UsageReportResult(
+        reports=required(payload, "reports", array(decode_json_object), path),
+        stats=required(payload, "stats", parse_usage_statistics, path),
+        now=required(payload, "now", decode_float, path),
+        current_provider=optional(payload, "currentProvider", decode_str, path),
+        active_account=optional(payload, "activeAccount", decode_json, path),
     )
 
 
@@ -2740,6 +2897,15 @@ def parse_btw_record_event(value: object, path: str = "BtwRecordEvent") -> BtwRe
     )
 
 
+def parse_swarm_event(value: object, path: str = "SwarmEvent") -> SwarmEvent:
+    payload = expect_object(value, path)
+    required(payload, "type", cast('Decoder[Literal["swarm_event"]]', literal(frozenset({"swarm_event"}))), path)
+    return SwarmEvent(
+        source=required(payload, "source", cast('Decoder[Literal["client", "tool"]]', literal(frozenset({"client", "tool"}))), path),
+        event=required(payload, "event", decode_json_object, path),
+    )
+
+
 def parse_command_output_event(value: object, path: str = "CommandOutputEvent") -> CommandOutputEvent:
     payload = expect_object(value, path)
     required(payload, "type", cast('Decoder[Literal["command_output"]]', literal(frozenset({"command_output"}))), path)
@@ -3000,6 +3166,35 @@ def parse_negotiate_protocol_result(value: object, path: str = "NegotiateProtoco
     )
 
 
+def parse_get_swarm_models_result(value: object, path: str = "GetSwarmModelsResult") -> GetSwarmModelsResult:
+    payload = expect_object(value, path)
+    return GetSwarmModelsResult(
+        models=required(payload, "models", array(parse_swarm_model), path),
+        preferred=optional(payload, "preferred", decode_str, path),
+    )
+
+
+def parse_swarm_run_result(value: object, path: str = "SwarmRunResult") -> SwarmRunResult:
+    payload = expect_object(value, path)
+    return SwarmRunResult(
+        selectors=required(payload, "selectors", array(decode_str), path),
+    )
+
+
+def parse_swarm_abort_result(value: object, path: str = "SwarmAbortResult") -> SwarmAbortResult:
+    payload = expect_object(value, path)
+    return SwarmAbortResult(
+        aborted=required(payload, "aborted", decode_bool, path),
+    )
+
+
+def parse_chart_table_result(value: object, path: str = "ChartTableResult") -> ChartTableResult:
+    payload = expect_object(value, path)
+    return ChartTableResult(
+        svg=optional(payload, "svg", decode_str, path),
+    )
+
+
 def parse_logout_result(value: object, path: str = "LogoutResult") -> LogoutResult:
     payload = expect_object(value, path)
     return LogoutResult(
@@ -3082,6 +3277,7 @@ _RPC_NOTIFICATION_CASES: Final[dict[str, Decoder[RpcNotification]]] = {
         "btw_delta": parse_btw_delta_event,
         "btw_record": parse_btw_record_event,
         "command_output": parse_command_output_event,
+        "swarm_event": parse_swarm_event,
         "session_info_update": parse_session_info_update_event,
         "config_update": parse_config_update_event,
         "rpc_frame_error": parse_rpc_frame_error_event,
@@ -3298,16 +3494,20 @@ class WireClient:
             params["muted"] = muted
         return required(expect_object(self._command("live_mute", params), "live_mute"), "muted", decode_bool, "live_mute")
 
-    def set_model(self, provider: str, model_id: str) -> ModelInfo:
+    def set_model(self, provider: str, model_id: str, *, temporary: bool | None = None) -> ModelInfo:
         """Select a model by provider and id."""
         params: dict[str, object] = {}
         params["provider"] = provider
         params["modelId"] = model_id
+        if temporary is not None:
+            params["temporary"] = temporary
         return parse_model_info(self._command("set_model", params), "set_model")
 
-    def cycle_model(self) -> ModelCycleResult | None:
-        """Cycle to the next model."""
+    def cycle_model(self, direction: Literal["forward", "backward"] | None = None) -> ModelCycleResult | None:
+        """Cycle to the next model (or the previous one with `direction: "backward"`)."""
         params: dict[str, object] = {}
+        if direction is not None:
+            params["direction"] = direction
         data = self._command("cycle_model", params)
         return None if data is None else parse_model_cycle_result(data, "cycle_model")
 
@@ -3396,6 +3596,46 @@ class WireClient:
         """Session statistics."""
         params: dict[str, object] = {}
         return parse_session_stats(self._command("get_session_stats", params), "get_session_stats")
+
+    def get_swarm_models(self) -> GetSwarmModelsResult:
+        """Models a swarm can fan out to, and the one to preselect."""
+        params: dict[str, object] = {}
+        return parse_get_swarm_models_result(self._command("get_swarm_models", params), "get_swarm_models")
+
+    def swarm_run(self, prompt: str, selectors: Sequence[str], *, max_tokens: int | None = None, thinking_budget: int | None = None) -> SwarmRunResult:
+        """Send one prompt to several models at once; progress streams as `swarm_event` frames."""
+        params: dict[str, object] = {}
+        params["prompt"] = prompt
+        params["selectors"] = list(selectors)
+        if max_tokens is not None:
+            params["maxTokens"] = max_tokens
+        if thinking_budget is not None:
+            params["thinkingBudget"] = thinking_budget
+        return parse_swarm_run_result(self._command("swarm_run", params), "swarm_run")
+
+    def swarm_abort(self) -> SwarmAbortResult:
+        """Cancel the running swarm (a `swarm_run`, or a run of the agent's `swarm` tool)."""
+        params: dict[str, object] = {}
+        return parse_swarm_abort_result(self._command("swarm_abort", params), "swarm_abort")
+
+    def get_usage_report(self) -> UsageReportResult:
+        """Provider usage and limits plus session totals (`/usage` as data)."""
+        params: dict[str, object] = {}
+        return parse_usage_report_result(self._command("get_usage_report", params), "get_usage_report")
+
+    def chart_table(self, header: Sequence[str], rows: Sequence[Sequence[str]]) -> ChartTableResult:
+        """The chart the TUI draws under a numeric table, as SVG with unresolved figure tokens (`var(--c1)`, …); absent when the table is not worth charting."""
+        params: dict[str, object] = {}
+        params["header"] = list(header)
+        params["rows"] = list(rows)
+        return parse_chart_table_result(self._command("chart_table", params), "chart_table")
+
+    def list_sessions(self, scope: Literal["project", "all"] | None = None) -> SessionListResult:
+        """Saved sessions for `/resume`: this project's (default) or every project's, pinned first."""
+        params: dict[str, object] = {}
+        if scope is not None:
+            params["scope"] = scope
+        return parse_session_list_result(self._command("list_sessions", params), "list_sessions")
 
     def export_html(self, output_path: str | Path | None = None) -> Path:
         """Export the session as HTML; returns the written path."""
@@ -3583,6 +3823,10 @@ class WireClient:
     def on_command_output(self, listener: Callable[[CommandOutputEvent], None]) -> Callable[[], None]:
         """Subscribe to `command_output`: Output of a builtin slash command."""
         return self._listen("command_output", listener)
+
+    def on_swarm_event(self, listener: Callable[[SwarmEvent], None]) -> Callable[[], None]:
+        """Subscribe to `swarm_event`: Progress of a swarm run."""
+        return self._listen("swarm_event", listener)
 
     def on_session_info_update(self, listener: Callable[[SessionInfoUpdateEvent], None]) -> Callable[[], None]:
         """Subscribe to `session_info_update`: A builtin slash command changed the session title."""
@@ -3777,6 +4021,7 @@ __all__ = [
     "CaibiVerdict",
     "CancelUiRequest",
     "CancellationResult",
+    "ChartTableResult",
     "CommandOutputEvent",
     "CompactionResult",
     "CompactionSummaryMessage",
@@ -3796,6 +4041,7 @@ __all__ = [
     "FastModeResult",
     "FileMentionItem",
     "FileMentionMessage",
+    "GetSwarmModelsResult",
     "Goal",
     "GoalModeState",
     "GoalOp",
@@ -3859,6 +4105,8 @@ __all__ = [
     "SessionCredits",
     "SessionEntries",
     "SessionInfoUpdateEvent",
+    "SessionListEntry",
+    "SessionListResult",
     "SessionSettledEvent",
     "SessionState",
     "SessionStats",
@@ -3884,6 +4132,10 @@ __all__ = [
     "SubagentSnapshot",
     "SubagentStatus",
     "SubagentSubscriptionLevel",
+    "SwarmAbortResult",
+    "SwarmEvent",
+    "SwarmModel",
+    "SwarmRunResult",
     "TextContent",
     "ThinkingConfig",
     "ThinkingContent",
@@ -3912,6 +4164,8 @@ __all__ = [
     "UsageLimitLowPriority",
     "UsageLimitState",
     "UsageLimitWrapUp",
+    "UsageReportResult",
+    "UsageStatistics",
     "UserContent",
     "UserMessage",
     "WidgetPlacement",
@@ -3961,6 +4215,7 @@ __all__ = [
     "parse_cache_warming_start_event",
     "parse_cancel_ui_request",
     "parse_cancellation_result",
+    "parse_chart_table_result",
     "parse_command_output_event",
     "parse_compaction_result",
     "parse_compaction_summary_message",
@@ -3977,6 +4232,7 @@ __all__ = [
     "parse_fast_mode_result",
     "parse_file_mention_item",
     "parse_file_mention_message",
+    "parse_get_swarm_models_result",
     "parse_goal",
     "parse_goal_mode_state",
     "parse_goal_result",
@@ -4029,6 +4285,8 @@ __all__ = [
     "parse_session_credits",
     "parse_session_entries",
     "parse_session_info_update_event",
+    "parse_session_list_entry",
+    "parse_session_list_result",
     "parse_session_settled_event",
     "parse_session_state",
     "parse_session_stats",
@@ -4047,6 +4305,10 @@ __all__ = [
     "parse_subagent_progress_event",
     "parse_subagent_progress_payload",
     "parse_subagent_snapshot",
+    "parse_swarm_abort_result",
+    "parse_swarm_event",
+    "parse_swarm_model",
+    "parse_swarm_run_result",
     "parse_text_content",
     "parse_thinking_config",
     "parse_thinking_content",
@@ -4072,6 +4334,8 @@ __all__ = [
     "parse_usage_limit_low_priority",
     "parse_usage_limit_state",
     "parse_usage_limit_wrap_up",
+    "parse_usage_report_result",
+    "parse_usage_statistics",
     "parse_user_content",
     "parse_user_message",
 ]

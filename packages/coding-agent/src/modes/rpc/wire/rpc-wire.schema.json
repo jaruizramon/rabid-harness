@@ -365,8 +365,8 @@
 			},
 			{
 				"name": "cycle_model",
-				"doc": "Cycle to the next model.",
-				"params": null,
+				"doc": "Cycle to the next model (or the previous one with `direction: \"backward\"`).",
+				"params": "CycleModelParams",
 				"result": "ModelCycleResult",
 				"nullable": true,
 				"unwrap": null,
@@ -533,6 +533,72 @@
 				"doc": "Session statistics.",
 				"params": null,
 				"result": "SessionStats",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "get_swarm_models",
+				"doc": "Models a swarm can fan out to, and the one to preselect.",
+				"params": null,
+				"result": "GetSwarmModelsResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "swarm_run",
+				"doc": "Send one prompt to several models at once; progress streams as `swarm_event` frames.",
+				"params": "SwarmRunParams",
+				"result": "SwarmRunResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "swarm_abort",
+				"doc": "Cancel the running swarm (a `swarm_run`, or a run of the agent's `swarm` tool).",
+				"params": null,
+				"result": "SwarmAbortResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "get_usage_report",
+				"doc": "Provider usage and limits plus session totals (`/usage` as data).",
+				"params": null,
+				"result": "UsageReportResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "chart_table",
+				"doc": "The chart the TUI draws under a numeric table, as SVG with unresolved figure tokens (`var(--c1)`, …); absent when the table is not worth charting.",
+				"params": "ChartTableParams",
+				"result": "ChartTableResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "list_sessions",
+				"doc": "Saved sessions for `/resume`: this project's (default) or every project's, pinned first.",
+				"params": "ListSessionsParams",
+				"result": "SessionListResult",
 				"nullable": false,
 				"unwrap": null,
 				"timeoutMs": null,
@@ -3074,6 +3140,200 @@
 				"cost"
 			]
 		},
+		"SwarmModel": {
+			"type": "object",
+			"properties": {
+				"selector": {
+					"type": "string"
+				},
+				"provider": {
+					"type": "string"
+				},
+				"id": {
+					"type": "string"
+				},
+				"local": {
+					"type": "boolean"
+				},
+				"loaded": {
+					"type": "boolean"
+				},
+				"description": {
+					"type": "string"
+				},
+				"contextWindow": {
+					"anyOf": [
+						{
+							"type": "number"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"maxOutputTokens": {
+					"anyOf": [
+						{
+							"type": "number"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"note": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"selector",
+				"provider",
+				"id",
+				"local",
+				"loaded",
+				"description",
+				"contextWindow",
+				"maxOutputTokens"
+			]
+		},
+		"UsageStatistics": {
+			"type": "object",
+			"properties": {
+				"input": {
+					"type": "number"
+				},
+				"output": {
+					"type": "number"
+				},
+				"cacheRead": {
+					"type": "number"
+				},
+				"cacheWrite": {
+					"type": "number"
+				},
+				"totalTokens": {
+					"type": "number"
+				},
+				"orchestrationInput": {
+					"type": "number"
+				},
+				"orchestrationOutput": {
+					"type": "number"
+				},
+				"orchestrationCacheRead": {
+					"type": "number"
+				},
+				"premiumRequests": {
+					"type": "number"
+				},
+				"cost": {
+					"type": "number"
+				},
+				"subagentCost": {
+					"type": "number"
+				}
+			},
+			"required": [
+				"input",
+				"output",
+				"cacheRead",
+				"cacheWrite",
+				"totalTokens",
+				"orchestrationInput",
+				"orchestrationOutput",
+				"orchestrationCacheRead",
+				"premiumRequests",
+				"cost",
+				"subagentCost"
+			]
+		},
+		"SessionListEntry": {
+			"type": "object",
+			"properties": {
+				"path": {
+					"type": "string"
+				},
+				"id": {
+					"type": "string"
+				},
+				"cwd": {
+					"type": "string"
+				},
+				"firstMessage": {
+					"type": "string"
+				},
+				"modified": {
+					"type": "number",
+					"description": "ms since epoch: last conversational message, else file mtime."
+				},
+				"messageCount": {
+					"type": "integer"
+				},
+				"title": {
+					"type": "string"
+				},
+				"status": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"path",
+				"id",
+				"cwd",
+				"firstMessage",
+				"modified",
+				"messageCount"
+			]
+		},
+		"SessionListResult": {
+			"type": "object",
+			"properties": {
+				"sessions": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/SessionListEntry"
+					}
+				},
+				"current": {
+					"type": "string",
+					"description": "The session file this RPC session is on now."
+				}
+			},
+			"required": [
+				"sessions"
+			]
+		},
+		"UsageReportResult": {
+			"type": "object",
+			"properties": {
+				"reports": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {},
+						"additionalProperties": {}
+					},
+					"description": "Provider usage and limit reports (`UsageReport` without `raw`)."
+				},
+				"stats": {
+					"$ref": "#/$defs/UsageStatistics"
+				},
+				"now": {
+					"type": "number",
+					"description": "Server clock (ms since epoch) for countdowns to `resetsAt`."
+				},
+				"currentProvider": {
+					"type": "string"
+				},
+				"activeAccount": {}
+			},
+			"required": [
+				"reports",
+				"stats",
+				"now"
+			],
+			"description": "`/usage` as data."
+		},
 		"MessagesPage": {
 			"type": "object",
 			"properties": {
@@ -4729,6 +4989,34 @@
 			],
 			"description": "Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins."
 		},
+		"SwarmEvent": {
+			"type": "object",
+			"properties": {
+				"type": {
+					"const": "swarm_event"
+				},
+				"source": {
+					"enum": [
+						"client",
+						"tool"
+					],
+					"type": "string",
+					"description": "A `swarm_run` of this host, or a run of the agent's `swarm` tool."
+				},
+				"event": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {},
+					"description": "`kind`: `start` (prompt, selectors, models, budgets), `delta` (selector, delta), `answer` (selector, status, text, error?) or `finish`."
+				}
+			},
+			"required": [
+				"type",
+				"source",
+				"event"
+			],
+			"description": "Progress of a swarm run."
+		},
 		"CommandOutputEvent": {
 			"type": "object",
 			"properties": {
@@ -5770,6 +6058,9 @@
 					"$ref": "#/$defs/CommandOutputEvent"
 				},
 				{
+					"$ref": "#/$defs/SwarmEvent"
+				},
+				{
 					"$ref": "#/$defs/SessionInfoUpdateEvent"
 				},
 				{
@@ -6308,12 +6599,28 @@
 				},
 				"modelId": {
 					"type": "string"
+				},
+				"temporary": {
+					"type": "boolean",
+					"description": "Session-only switch: saved model roles stay unchanged."
 				}
 			},
 			"required": [
 				"provider",
 				"modelId"
 			]
+		},
+		"CycleModelParams": {
+			"type": "object",
+			"properties": {
+				"direction": {
+					"enum": [
+						"forward",
+						"backward"
+					],
+					"type": "string"
+				}
+			}
 		},
 		"GetAvailableModelsResult": {
 			"type": "object",
@@ -6449,6 +6756,119 @@
 			"required": [
 				"command"
 			]
+		},
+		"GetSwarmModelsResult": {
+			"type": "object",
+			"properties": {
+				"models": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/SwarmModel"
+					}
+				},
+				"preferred": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"models"
+			]
+		},
+		"SwarmRunParams": {
+			"type": "object",
+			"properties": {
+				"prompt": {
+					"type": "string"
+				},
+				"selectors": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"description": "`provider/id` of each model."
+				},
+				"maxTokens": {
+					"type": "integer"
+				},
+				"thinkingBudget": {
+					"type": "integer",
+					"description": "Thinking tokens; 0 disables reasoning."
+				}
+			},
+			"required": [
+				"prompt",
+				"selectors"
+			]
+		},
+		"SwarmRunResult": {
+			"type": "object",
+			"properties": {
+				"selectors": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"description": "Models that started."
+				}
+			},
+			"required": [
+				"selectors"
+			]
+		},
+		"SwarmAbortResult": {
+			"type": "object",
+			"properties": {
+				"aborted": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"aborted"
+			]
+		},
+		"ChartTableParams": {
+			"type": "object",
+			"properties": {
+				"header": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"rows": {
+					"type": "array",
+					"items": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						}
+					}
+				}
+			},
+			"required": [
+				"header",
+				"rows"
+			]
+		},
+		"ChartTableResult": {
+			"type": "object",
+			"properties": {
+				"svg": {
+					"type": "string"
+				}
+			}
+		},
+		"ListSessionsParams": {
+			"type": "object",
+			"properties": {
+				"scope": {
+					"enum": [
+						"project",
+						"all"
+					],
+					"type": "string"
+				}
+			}
 		},
 		"ExportHtmlParams": {
 			"type": "object",

@@ -1,0 +1,18 @@
+# Queued steers/follow-ups: chips with × and click-to-edit; live steers dimmed;
+# clear queue. Removal goes to the harness, which only removes what is pending.
+wait-text think:
+frame {"type":"queue_update","steering":["use video vision to test it","now check the hedge"],"followUp":["it's the three.js scene"],"liveSteered":1}
+wait-text ⏭ it's the three.js scene
+expect-text ↪ use video vision to test it
+expect-text ↪ now check the hedge
+expect-text clear queue
+shot {out}/chips.png
+# Nothing is really queued in this idle session: the harness answers removed:false.
+click-id queue-remove
+wait-text Already sent
+# The harness's own queue snapshot (empty) replaces the injected chips.
+wait-gone ⏭ it's the three.js scene
+expect-no-text clear queue
+frame {"type":"queue_update","steering":[],"followUp":["only one"],"liveSteered":0}
+wait-text ⏭ only one
+expect-no-text clear queue

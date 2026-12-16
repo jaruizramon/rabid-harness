@@ -3016,6 +3016,166 @@ func (v *SessionStats) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type SwarmModel struct {
+	Selector        string   `json:"selector"`
+	Provider        string   `json:"provider"`
+	ID              string   `json:"id"`
+	Local           bool     `json:"local"`
+	Loaded          bool     `json:"loaded"`
+	Description     string   `json:"description"`
+	ContextWindow   *float64 `json:"contextWindow"`
+	MaxOutputTokens *float64 `json:"maxOutputTokens"`
+	Note            *string  `json:"note,omitempty"`
+}
+
+func (v *SwarmModel) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SwarmModel", v.decodeFrom)
+}
+
+func (v *SwarmModel) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SwarmModel
+	d := fieldDecoder{raw: raw, owner: "SwarmModel"}
+	d.required("selector", &out.Selector)
+	d.required("provider", &out.Provider)
+	d.required("id", &out.ID)
+	d.required("local", &out.Local)
+	d.required("loaded", &out.Loaded)
+	d.required("description", &out.Description)
+	d.nullable("contextWindow", &out.ContextWindow)
+	d.nullable("maxOutputTokens", &out.MaxOutputTokens)
+	d.optional("note", &out.Note)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type UsageStatistics struct {
+	Input                  float64 `json:"input"`
+	Output                 float64 `json:"output"`
+	CacheRead              float64 `json:"cacheRead"`
+	CacheWrite             float64 `json:"cacheWrite"`
+	TotalTokens            float64 `json:"totalTokens"`
+	OrchestrationInput     float64 `json:"orchestrationInput"`
+	OrchestrationOutput    float64 `json:"orchestrationOutput"`
+	OrchestrationCacheRead float64 `json:"orchestrationCacheRead"`
+	PremiumRequests        float64 `json:"premiumRequests"`
+	Cost                   float64 `json:"cost"`
+	SubagentCost           float64 `json:"subagentCost"`
+}
+
+func (v *UsageStatistics) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "UsageStatistics", v.decodeFrom)
+}
+
+func (v *UsageStatistics) decodeFrom(raw map[string]json.RawMessage) error {
+	var out UsageStatistics
+	d := fieldDecoder{raw: raw, owner: "UsageStatistics"}
+	d.required("input", &out.Input)
+	d.required("output", &out.Output)
+	d.required("cacheRead", &out.CacheRead)
+	d.required("cacheWrite", &out.CacheWrite)
+	d.required("totalTokens", &out.TotalTokens)
+	d.required("orchestrationInput", &out.OrchestrationInput)
+	d.required("orchestrationOutput", &out.OrchestrationOutput)
+	d.required("orchestrationCacheRead", &out.OrchestrationCacheRead)
+	d.required("premiumRequests", &out.PremiumRequests)
+	d.required("cost", &out.Cost)
+	d.required("subagentCost", &out.SubagentCost)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type SessionListEntry struct {
+	Path         string `json:"path"`
+	ID           string `json:"id"`
+	Cwd          string `json:"cwd"`
+	FirstMessage string `json:"firstMessage"`
+	// ms since epoch: last conversational message, else file mtime.
+	Modified     float64 `json:"modified"`
+	MessageCount int64   `json:"messageCount"`
+	Title        *string `json:"title,omitempty"`
+	Status       *string `json:"status,omitempty"`
+}
+
+func (v *SessionListEntry) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SessionListEntry", v.decodeFrom)
+}
+
+func (v *SessionListEntry) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SessionListEntry
+	d := fieldDecoder{raw: raw, owner: "SessionListEntry"}
+	d.required("path", &out.Path)
+	d.required("id", &out.ID)
+	d.required("cwd", &out.Cwd)
+	d.required("firstMessage", &out.FirstMessage)
+	d.required("modified", &out.Modified)
+	d.required("messageCount", &out.MessageCount)
+	d.optional("title", &out.Title)
+	d.optional("status", &out.Status)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type SessionListResult struct {
+	Sessions []SessionListEntry `json:"sessions"`
+	// The session file this RPC session is on now.
+	Current *string `json:"current,omitempty"`
+}
+
+func (v *SessionListResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SessionListResult", v.decodeFrom)
+}
+
+func (v *SessionListResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SessionListResult
+	d := fieldDecoder{raw: raw, owner: "SessionListResult"}
+	d.required("sessions", &out.Sessions)
+	d.optional("current", &out.Current)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+// `/usage` as data.
+type UsageReportResult struct {
+	// Provider usage and limit reports (`UsageReport` without `raw`).
+	Reports []map[string]json.RawMessage `json:"reports"`
+	Stats   UsageStatistics              `json:"stats"`
+	// Server clock (ms since epoch) for countdowns to `resetsAt`.
+	Now             float64         `json:"now"`
+	CurrentProvider *string         `json:"currentProvider,omitempty"`
+	ActiveAccount   json.RawMessage `json:"activeAccount,omitempty"`
+}
+
+func (v *UsageReportResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "UsageReportResult", v.decodeFrom)
+}
+
+func (v *UsageReportResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out UsageReportResult
+	d := fieldDecoder{raw: raw, owner: "UsageReportResult"}
+	d.required("reports", &out.Reports)
+	d.required("stats", &out.Stats)
+	d.required("now", &out.Now)
+	d.optional("currentProvider", &out.CurrentProvider)
+	d.optional("activeAccount", &out.ActiveAccount)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type MessagesPage struct {
 	Messages      []AgentMessage `json:"messages"`
 	TotalMessages int64          `json:"totalMessages"`
@@ -5162,6 +5322,56 @@ func (v BtwRecordEvent) MarshalJSON() ([]byte, error) {
 	return encodeObject(plain(v), `"type":"btw_record"`, nil)
 }
 
+// Progress of a swarm run.
+type SwarmEvent struct {
+	// A `swarm_run` of this host, or a run of the agent's `swarm` tool.
+	Source SwarmEventSource `json:"source"`
+	// `kind`: `start` (prompt, selectors, models, budgets), `delta` (selector, delta), `answer` (selector, status, text, error?) or `finish`.
+	Event map[string]json.RawMessage `json:"event"`
+}
+
+func (v *SwarmEvent) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SwarmEvent", v.decodeFrom)
+}
+
+func (v *SwarmEvent) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SwarmEvent
+	d := fieldDecoder{raw: raw, owner: "SwarmEvent"}
+	d.constant("type", "swarm_event")
+	d.required("source", &out.Source)
+	d.required("event", &out.Event)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+func (v SwarmEvent) MarshalJSON() ([]byte, error) {
+	type plain SwarmEvent
+	return encodeObject(plain(v), `"type":"swarm_event"`, nil)
+}
+
+type SwarmEventSource string
+
+const (
+	SwarmEventSourceClient SwarmEventSource = "client"
+	SwarmEventSourceTool   SwarmEventSource = "tool"
+)
+
+func (v *SwarmEventSource) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "SwarmEventSource")
+	if err != nil {
+		return err
+	}
+	switch value := SwarmEventSource(s); value {
+	case SwarmEventSourceClient, SwarmEventSourceTool:
+		*v = value
+		return nil
+	}
+	return unknownValue("SwarmEventSource", s)
+}
+
 // Output of a builtin slash command.
 type CommandOutputEvent struct {
 	Text string `json:"text"`
@@ -6474,6 +6684,7 @@ func (LiveEndEvent) isRpcNotification()                 {}
 func (BtwDeltaEvent) isRpcNotification()                {}
 func (BtwRecordEvent) isRpcNotification()               {}
 func (CommandOutputEvent) isRpcNotification()           {}
+func (SwarmEvent) isRpcNotification()                   {}
 func (SessionInfoUpdateEvent) isRpcNotification()       {}
 func (ConfigUpdateEvent) isRpcNotification()            {}
 func (RpcFrameErrorEvent) isRpcNotification()           {}
@@ -6554,6 +6765,8 @@ func (v *RpcNotification) UnmarshalJSON(data []byte) error {
 		value, err = decodeVariant[BtwRecordEvent](raw)
 	case "command_output":
 		value, err = decodeVariant[CommandOutputEvent](raw)
+	case "swarm_event":
+		value, err = decodeVariant[SwarmEvent](raw)
 	case "session_info_update":
 		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
 	case "config_update":
@@ -6664,6 +6877,7 @@ func (LiveEndEvent) isRpcServerFrame()                 {}
 func (BtwDeltaEvent) isRpcServerFrame()                {}
 func (BtwRecordEvent) isRpcServerFrame()               {}
 func (CommandOutputEvent) isRpcServerFrame()           {}
+func (SwarmEvent) isRpcServerFrame()                   {}
 func (SessionInfoUpdateEvent) isRpcServerFrame()       {}
 func (ConfigUpdateEvent) isRpcServerFrame()            {}
 func (RpcFrameErrorEvent) isRpcServerFrame()           {}
@@ -6754,6 +6968,8 @@ func (v *RpcServerFrame) UnmarshalJSON(data []byte) error {
 		value, err = decodeVariant[BtwRecordEvent](raw)
 	case "command_output":
 		value, err = decodeVariant[CommandOutputEvent](raw)
+	case "swarm_event":
+		value, err = decodeVariant[SwarmEvent](raw)
 	case "session_info_update":
 		value, err = decodeVariant[SessionInfoUpdateEvent](raw)
 	case "config_update":
@@ -7131,6 +7347,85 @@ func (v *SetCacheWarmingResult) decodeFrom(raw map[string]json.RawMessage) error
 	var out SetCacheWarmingResult
 	d := fieldDecoder{raw: raw, owner: "SetCacheWarmingResult"}
 	d.required("mode", &out.Mode)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type GetSwarmModelsResult struct {
+	Models    []SwarmModel `json:"models"`
+	Preferred *string      `json:"preferred,omitempty"`
+}
+
+func (v *GetSwarmModelsResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "GetSwarmModelsResult", v.decodeFrom)
+}
+
+func (v *GetSwarmModelsResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out GetSwarmModelsResult
+	d := fieldDecoder{raw: raw, owner: "GetSwarmModelsResult"}
+	d.required("models", &out.Models)
+	d.optional("preferred", &out.Preferred)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type SwarmRunResult struct {
+	// Models that started.
+	Selectors []string `json:"selectors"`
+}
+
+func (v *SwarmRunResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SwarmRunResult", v.decodeFrom)
+}
+
+func (v *SwarmRunResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SwarmRunResult
+	d := fieldDecoder{raw: raw, owner: "SwarmRunResult"}
+	d.required("selectors", &out.Selectors)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type SwarmAbortResult struct {
+	Aborted bool `json:"aborted"`
+}
+
+func (v *SwarmAbortResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SwarmAbortResult", v.decodeFrom)
+}
+
+func (v *SwarmAbortResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SwarmAbortResult
+	d := fieldDecoder{raw: raw, owner: "SwarmAbortResult"}
+	d.required("aborted", &out.Aborted)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type ChartTableResult struct {
+	Svg *string `json:"svg,omitempty"`
+}
+
+func (v *ChartTableResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "ChartTableResult", v.decodeFrom)
+}
+
+func (v *ChartTableResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out ChartTableResult
+	d := fieldDecoder{raw: raw, owner: "ChartTableResult"}
+	d.optional("svg", &out.Svg)
 	if d.err != nil {
 		return d.err
 	}
@@ -7715,6 +8010,8 @@ func (c Commands) LiveMute(ctx context.Context, p LiveMuteCommand) (bool, error)
 type SetModelCommand struct {
 	Provider string `json:"provider"`
 	ModelID  string `json:"modelId"`
+	// Session-only switch: saved model roles stay unchanged.
+	Temporary *bool `json:"temporary,omitempty"`
 }
 
 // SetModel sends "set_model": Select a model by provider and id.
@@ -7724,11 +8021,36 @@ func (c Commands) SetModel(ctx context.Context, p SetModelCommand) (ModelInfo, e
 	return out, err
 }
 
-// CycleModel sends "cycle_model": Cycle to the next model.
-func (c Commands) CycleModel(ctx context.Context) (*ModelCycleResult, error) {
+// CycleModelCommand holds the parameters of "cycle_model".
+type CycleModelCommand struct {
+	Direction *CycleModelCommandDirection `json:"direction,omitempty"`
+}
+
+// CycleModel sends "cycle_model": Cycle to the next model (or the previous one with `direction: "backward"`).
+func (c Commands) CycleModel(ctx context.Context, p CycleModelCommand) (*ModelCycleResult, error) {
 	var out *ModelCycleResult
-	err := c.call(ctx, "cycle_model", nil, 0, &out)
+	err := c.call(ctx, "cycle_model", p, 0, &out)
 	return out, err
+}
+
+type CycleModelCommandDirection string
+
+const (
+	CycleModelCommandDirectionForward  CycleModelCommandDirection = "forward"
+	CycleModelCommandDirectionBackward CycleModelCommandDirection = "backward"
+)
+
+func (v *CycleModelCommandDirection) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "CycleModelCommandDirection")
+	if err != nil {
+		return err
+	}
+	switch value := CycleModelCommandDirection(s); value {
+	case CycleModelCommandDirectionForward, CycleModelCommandDirectionBackward:
+		*v = value
+		return nil
+	}
+	return unknownValue("CycleModelCommandDirection", s)
 }
 
 // GetAvailableModels sends "get_available_models": List available models.
@@ -7863,6 +8185,89 @@ func (c Commands) GetSessionStats(ctx context.Context) (SessionStats, error) {
 	var out SessionStats
 	err := c.call(ctx, "get_session_stats", nil, 0, &out)
 	return out, err
+}
+
+// GetSwarmModels sends "get_swarm_models": Models a swarm can fan out to, and the one to preselect.
+func (c Commands) GetSwarmModels(ctx context.Context) (GetSwarmModelsResult, error) {
+	var out GetSwarmModelsResult
+	err := c.call(ctx, "get_swarm_models", nil, 0, &out)
+	return out, err
+}
+
+// SwarmRunCommand holds the parameters of "swarm_run".
+type SwarmRunCommand struct {
+	Prompt string `json:"prompt"`
+	// `provider/id` of each model.
+	Selectors []string `json:"selectors"`
+	MaxTokens *int64   `json:"maxTokens,omitempty"`
+	// Thinking tokens; 0 disables reasoning.
+	ThinkingBudget *int64 `json:"thinkingBudget,omitempty"`
+}
+
+// SwarmRun sends "swarm_run": Send one prompt to several models at once; progress streams as `swarm_event` frames.
+func (c Commands) SwarmRun(ctx context.Context, p SwarmRunCommand) (SwarmRunResult, error) {
+	var out SwarmRunResult
+	err := c.call(ctx, "swarm_run", p, 0, &out)
+	return out, err
+}
+
+// SwarmAbort sends "swarm_abort": Cancel the running swarm (a `swarm_run`, or a run of the agent's `swarm` tool).
+func (c Commands) SwarmAbort(ctx context.Context) (SwarmAbortResult, error) {
+	var out SwarmAbortResult
+	err := c.call(ctx, "swarm_abort", nil, 0, &out)
+	return out, err
+}
+
+// GetUsageReport sends "get_usage_report": Provider usage and limits plus session totals (`/usage` as data).
+func (c Commands) GetUsageReport(ctx context.Context) (UsageReportResult, error) {
+	var out UsageReportResult
+	err := c.call(ctx, "get_usage_report", nil, 0, &out)
+	return out, err
+}
+
+// ChartTableCommand holds the parameters of "chart_table".
+type ChartTableCommand struct {
+	Header []string   `json:"header"`
+	Rows   [][]string `json:"rows"`
+}
+
+// ChartTable sends "chart_table": The chart the TUI draws under a numeric table, as SVG with unresolved figure tokens (`var(--c1)`, …); absent when the table is not worth charting.
+func (c Commands) ChartTable(ctx context.Context, p ChartTableCommand) (ChartTableResult, error) {
+	var out ChartTableResult
+	err := c.call(ctx, "chart_table", p, 0, &out)
+	return out, err
+}
+
+// ListSessionsCommand holds the parameters of "list_sessions".
+type ListSessionsCommand struct {
+	Scope *ListSessionsCommandScope `json:"scope,omitempty"`
+}
+
+// ListSessions sends "list_sessions": Saved sessions for `/resume`: this project's (default) or every project's, pinned first.
+func (c Commands) ListSessions(ctx context.Context, p ListSessionsCommand) (SessionListResult, error) {
+	var out SessionListResult
+	err := c.call(ctx, "list_sessions", p, 0, &out)
+	return out, err
+}
+
+type ListSessionsCommandScope string
+
+const (
+	ListSessionsCommandScopeProject ListSessionsCommandScope = "project"
+	ListSessionsCommandScopeAll     ListSessionsCommandScope = "all"
+)
+
+func (v *ListSessionsCommandScope) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "ListSessionsCommandScope")
+	if err != nil {
+		return err
+	}
+	switch value := ListSessionsCommandScope(s); value {
+	case ListSessionsCommandScopeProject, ListSessionsCommandScopeAll:
+		*v = value
+		return nil
+	}
+	return unknownValue("ListSessionsCommandScope", s)
 }
 
 // ExportHTMLCommand holds the parameters of "export_html".

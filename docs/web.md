@@ -41,7 +41,7 @@ that is the point, and also the risk.
 | Tool calls | the same `<rabid-tool-view>` renderers as HTML session exports (diffs, bash, search, task…) |
 | Slash commands | composer menu from `get_available_commands` (builtins, skills, MCP, custom), with subcommands |
 | `!command` | RPC `bash`, recorded in the session |
-| Steer / follow-up / interrupt | send mode while the agent is working; queued-message chips with removal |
+| Steer / follow-up / interrupt | send mode while the agent is working (default follow-up); `Esc` then `Enter` steers the typed message into the running turn (`Esc` arms, a second `Esc` disarms; nothing is sent until `Enter`); queued-message chips with removal |
 | Dialogs | `select`, `confirm`, `input`, `editor`, `ask` (multi-question), tool approvals, OAuth `open_url` |
 | Models, thinking, fast/slow, compaction, queue modes | menu sheets (`set_model`, `set_thinking_level`, …) |
 | Sessions | start in any directory, resume, switch, fork, branch tree, rename, compact, handoff, export HTML, stats |

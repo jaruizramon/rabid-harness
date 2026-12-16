@@ -54,6 +54,10 @@ import { type AgentSession, SessionBusyError } from "../../session/agent-session
 import type { RestoredQueuedMessage } from "../../session/agent-session-types";
 import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
 import { findMostRecentNonEmptySession } from "../../session/session-listing";
+import { SessionManager } from "../../session/session-manager";
+import { buildChart, planChart, worthCharting } from "@rabid/tui/charts/chart-plan";
+import { renderChartSvg } from "@rabid/tui/charts/chart-svg";
+import { analyzeTable } from "@rabid/tui/charts/table-data";
 import { SKILL_PROMPT_MESSAGE_TYPE, USER_INTERRUPT_LABEL } from "../../session/messages";
 import { executeAcpBuiltinSlashCommand } from "../../slash-commands/acp-builtins";
 import { buildAvailableSlashCommands } from "../../slash-commands/available-commands";
@@ -87,6 +91,9 @@ import {
 import { RpcSessionEventForwarder } from "./rpc-session-events";
 import { isRpcSessionSettled, RpcSessionSettleWatcher, watchedScheduledTurnProbe } from "./rpc-session-settle";
 import { RpcSubagentRegistry, readRpcSubagentTranscript, resolveOwnedLiveSubagent } from "./rpc-subagents";
+import { isSwarmRunEvent, SWARM_EVENT_CHANNEL, type SwarmRunEvent } from "../../swarm/events";
+import { preferredSwarmSelector, swarmModelCandidates } from "../../swarm/models";
+import { runSwarm, SWARM_MAX_ANSWER_TOKENS } from "../../swarm/runner";
 import type {
 	RpcAbortAndRestoreQueueResult,
 	RpcCommand,
@@ -1332,6 +1339,8 @@ export interface RpcModeOptions {
 	/** `--no-ui`: extensions run with `hasUI=false` and no UI frames; tool UI and host-issued login are unaffected. */
 	headless?: boolean;
 	subagentEventBus?: EventBus;
+	/** The session's tool/extension bus: carries the `swarm` tool's run frames. */
+	eventBus?: EventBus;
 	input?: ReadableStream<Uint8Array>;
 	/** Builds `live_start` sessions; defaults to the real {@link LiveSessionController}. */
 	createLiveSession?: RpcLiveSessionFactory;
@@ -1340,6 +1349,11 @@ export interface RpcModeOptions {
 /** One CAIBI tick: sample the live branch and slap once per stuck state, delivering
  * the corrective like the terminal UI does (steer while streaming, prompt when idle). */
 async function runBitchSlap(session: AgentSession, watchdog: BitchSlapWatchdog): Promise<void> {
+	if (session.isDisposed) return;
+	if (!cfgCaibiEnabled.get(session.settings)) {
+		watchdog.reset();
+		return;
+	}
 	const openTasks = session
 		.getTodoPhases()
 		.flatMap(phase =>
@@ -1349,11 +1363,6 @@ async function runBitchSlap(session: AgentSession, watchdog: BitchSlapWatchdog):
 		);
 	const decision = watchdog.evaluate({
 		messages: session.agent.state.messages,
-	if (session.isDisposed) return;
-	if (!cfgCaibiEnabled.get(session.settings)) {
-		watchdog.reset();
-		return;
-	}
 		isStreaming: session.isStreaming,
 		incompleteTasks: openTasks.length,
 		openTasks,
@@ -1373,7 +1382,14 @@ async function runBitchSlap(session: AgentSession, watchdog: BitchSlapWatchdog):
  * Listens for JSON commands on stdin, outputs events and responses on stdout.
  */
 export async function runRpcMode(session: AgentSession, options: RpcModeOptions = {}): Promise<never> {
-	const { setToolUIContext, headless = false, subagentEventBus, input = claimRpcInput(), createLiveSession } = options;
+	const {
+		setToolUIContext,
+		headless = false,
+		subagentEventBus,
+		eventBus,
+		input = claimRpcInput(),
+		createLiveSession,
+	} = options;
 	// Suppress terminal notifications: they write \x07 (BEL) or OSC sequences directly to
 	// process.stdout with no newline, which the reader merges with the next JSON line and
 	// breaks JSON.parse. In RPC mode stdout is the JSON protocol channel — nothing else
@@ -1447,6 +1463,16 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	// Live frames go straight to `output`, so `set_event_filter` (session events only) never drops them.
 	const liveBridge = new RpcLiveBridge(session, output, createLiveSession);
 	const subagentRegistry = subagentEventBus ? new RpcSubagentRegistry(subagentEventBus, output) : undefined;
+
+	// Swarm (TUI Alt+S): `swarm_run` fans one prompt out to several models and
+	// streams `swarm_event` frames; runs of the agent's `swarm` tool are mirrored
+	// as the same frames (source "tool") so a host panel shows both.
+	let swarmAbort: AbortController | undefined;
+	const swarmOutput = (source: "client" | "tool", event: SwarmRunEvent) =>
+		output({ type: "swarm_event", source, event });
+	eventBus?.on(SWARM_EVENT_CHANNEL, (data: unknown) => {
+		if (isSwarmRunEvent(data) && data.kind !== "abort") swarmOutput("tool", data);
+	});
 
 	// Shutdown request flag (wrapped in object to allow mutation with const)
 	const shutdownState = { requested: false };
@@ -2310,12 +2336,13 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				if (!model) {
 					return error(id, "set_model", `Model not found: ${command.provider}/${command.modelId}`);
 				}
-				await session.setModel(model);
+				if (command.temporary) await session.setModelTemporary(model);
+				else await session.setModel(model);
 				return success(id, "set_model", model);
 			}
 
 			case "cycle_model": {
-				const result = await session.cycleModel();
+				const result = await session.cycleModel(command.direction === "backward" ? "backward" : "forward");
 				if (!result) {
 					return success(id, "cycle_model", null);
 				}
@@ -2435,6 +2462,141 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			case "get_session_stats": {
 				const stats = session.getSessionStats();
 				return success(id, "get_session_stats", stats);
+			}
+
+			case "get_swarm_models": {
+				const candidates = await swarmModelCandidates(session.modelRegistry);
+				const current = session.model ? `${session.model.provider}/${session.model.id}` : undefined;
+				return success(id, "get_swarm_models", {
+					models: candidates.map(({ model: _model, ...info }) => info),
+					preferred: preferredSwarmSelector(candidates, current),
+				});
+			}
+
+			case "swarm_run": {
+				if (typeof command.prompt !== "string" || !command.prompt.trim()) {
+					return error(id, "swarm_run", "prompt must be a non-empty string");
+				}
+				if (!Array.isArray(command.selectors) || command.selectors.length === 0) {
+					return error(id, "swarm_run", "selectors must list at least one provider/model");
+				}
+				swarmAbort?.abort();
+				const abort = new AbortController();
+				swarmAbort = abort;
+				const available = session.getAvailableModels();
+				const targets = command.selectors.flatMap(selector => {
+					const model = available.find(m => `${m.provider}/${m.id}` === selector);
+					return model ? [{ selector, model }] : [];
+				});
+				const answer = command.maxTokens ?? SWARM_MAX_ANSWER_TOKENS;
+				swarmOutput("client", {
+					kind: "start",
+					prompt: command.prompt,
+					selectors: command.selectors,
+					models: targets.map(({ selector, model }) => ({
+						selector,
+						provider: model.provider,
+						id: model.id,
+						contextWindow: model.contextWindow ?? null,
+						maxOutputTokens: model.maxTokens ?? null,
+					})),
+					budgets: { context: 0, thinking: command.thinkingBudget ?? 0, answer },
+				});
+				for (const selector of command.selectors) {
+					if (!targets.some(t => t.selector === selector)) {
+						swarmOutput("client", {
+							kind: "answer",
+							selector,
+							status: "error",
+							text: "",
+							error: "Model is not available.",
+						});
+					}
+				}
+				const sessionId = session.sessionId;
+				void runSwarm({
+					prompt: command.prompt,
+					targets,
+					sessionId,
+					resolveAuth: model => session.modelRegistry.resolver(model, sessionId),
+					signal: abort.signal,
+					maxTokens: answer,
+					...(command.thinkingBudget !== undefined ? { thinkingBudget: command.thinkingBudget } : {}),
+					onDelta: (selector, delta) => swarmOutput("client", { kind: "delta", selector, delta }),
+				})
+					.then(answers => {
+						for (const a of answers) swarmOutput("client", { kind: "answer", ...a });
+					})
+					.catch((err: unknown) => {
+						for (const { selector } of targets) {
+							swarmOutput("client", {
+								kind: "answer",
+								selector,
+								status: abort.signal.aborted ? "aborted" : "error",
+								text: "",
+								error: err instanceof Error ? err.message : String(err),
+							});
+						}
+					})
+					.finally(() => {
+						if (swarmAbort === abort) swarmAbort = undefined;
+						swarmOutput("client", { kind: "finish" });
+					});
+				return success(id, "swarm_run", { selectors: targets.map(t => t.selector) });
+			}
+
+			case "swarm_abort": {
+				const running = swarmAbort !== undefined;
+				swarmAbort?.abort();
+				swarmAbort = undefined;
+				// Cancels a run of the agent's `swarm` tool too, as Esc in the TUI panel does.
+				eventBus?.emit(SWARM_EVENT_CHANNEL, { kind: "abort" });
+				return success(id, "swarm_abort", { aborted: running });
+			}
+
+			case "get_usage_report": {
+				const reports = (await session.fetchUsageReports()) ?? [];
+				const currentProvider = session.model?.provider;
+				return success(id, "get_usage_report", {
+					reports: reports.map(({ raw: _raw, ...report }) => report),
+					stats: session.sessionManager.getUsageStatistics(),
+					currentProvider,
+					activeAccount: currentProvider
+						? session.modelRegistry.authStorage.oauth.identity(currentProvider, session.sessionId)
+						: undefined,
+					now: Date.now(),
+				});
+			}
+
+			case "chart_table": {
+				// The TUI's chart under a numeric table (`tui.autoGraph: always`): the
+				// local plan, drawn only when worth it. Figure tokens stay unresolved.
+				const analysis = analyzeTable(command.header, command.rows);
+				const plan = planChart(analysis);
+				const spec = plan ? buildChart(analysis, plan) : undefined;
+				const svg = spec && worthCharting(spec) ? renderChartSvg(spec) : undefined;
+				return success(id, "chart_table", svg ? { svg } : {});
+			}
+
+			case "list_sessions": {
+				const manager = session.sessionManager;
+				const infos =
+					command.scope === "all"
+						? await SessionManager.listAllForPicker()
+						: await SessionManager.listForPicker(manager.getCwd(), manager.getSessionDir());
+				return success(id, "list_sessions", {
+					sessions: infos.map(info => ({
+						path: info.path,
+						id: info.id,
+						cwd: info.cwd,
+						title: info.title,
+						firstMessage: info.firstMessage.slice(0, 400),
+						modified: info.lastMessageAt ?? info.modified.getTime(),
+						messageCount: info.messageCount,
+						status: info.status,
+					})),
+					current: manager.getSessionFile(),
+				});
 			}
 
 			case "export_html": {

@@ -1,0 +1,21 @@
+# Selecting wrapped text: the highlight follows the drawn lines (not the
+# layout Bevy last measured with), in a half-width pane.
+wait-text think:
+click-id pane-menu
+wait-text Split right
+click-text Split right
+wait-text Open a conversation
+click-text New session
+wait-gone Open a conversation
+wait 5
+frame {"type": "message_start", "message": {"role": "assistant", "content": [{"type": "text", "text": "First paragraph. Wait, there's a subtle point about the scale: on the chrome context the scale is 1.0, so the offset adds directly to x and y, and the baseline sits at y plus half the row height plus half the cap height. Wait, there's a subtle point about the scale: on the chrome context the scale is 1.0, so the offset adds directly to x and y, and the baseline sits at y plus half the row height plus half the cap height. Wait, there's a subtle point about the scale: on the chrome context the scale is 1.0, so the offset adds directly to x and y, and the baseline sits at y plus half the row height plus half the cap height. \n\nSecond paragraph. Wait, there's a subtle point about the scale: on the chrome context the scale is 1.0, so the offset adds directly to x and y, and the baseline sits at y plus half the row height plus half the cap height. Wait, there's a subtle point about the scale: on the chrome context the scale is 1.0, so the offset adds directly to x and y, and the baseline sits at y plus half the row height plus half the cap height. Wait, there's a subtle point about the scale: on the chrome context the scale is 1.0, so the offset adds directly to x and y, and the baseline sits at y plus half the row height plus half the cap height. \n\n```rust\nfor (ci, val) in [cat, typ, qty].iter().enumerate() {\n    let (cx, cy) = ctx.w2s(x0 + col_x[ci] + 2.0, y + baseline_dy);\n}\n```\n\nThird paragraph ends here."}]}}
+wait-text Third paragraph ends here.
+wait 1
+press left First paragraph.
+move Third paragraph ends here.
+wait 0.3
+release left
+wait 0.3
+expect-selection Second paragraph. Wait
+expect-selection let (cx, cy)
+shot {out}/wrapped.png

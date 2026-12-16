@@ -1,0 +1,9 @@
+# Tables render as tables (with the harness's chart under numeric ones);
+# ```svg fences render as figures, not source.
+wait-text think:
+frame {"type": "message_start", "message": {"role": "assistant", "content": [{"type": "text", "text": "Main queue (verified live):\n\n| Priority | Job | Pay range |\n|---|---|---|\n| 2 | Truelogic \u2014 Forward Deployed Engineer | $120-160K |\n| 3 | OpenTrain AI \u2014 Junior ML Engineer | $90-110K |\n| 3 | Amazon \u2014 Data Center Technician | $65-110K |\n| 4 | Flexential \u2014 DC Technician I | $40-50K |\n\nResponse rates by channel:\n\n| Channel | Applied | Replies |\n|---|---:|---:|\n| Direct ATS | 18 | 7 |\n| LinkedIn Easy Apply | 40 | 3 |\n| Referral | 5 | 4 |\n\n```svg\n<svg viewBox=\"0 0 360 120\"><rect x=\"10\" y=\"20\" width=\"200\" height=\"24\" rx=\"4\" fill=\"var(--c1)\"/><rect x=\"10\" y=\"60\" width=\"120\" height=\"24\" rx=\"4\" fill=\"var(--c2)\"/><text x=\"220\" y=\"37\" fill=\"var(--fg)\" font-size=\"14\">Direct ATS</text><text x=\"140\" y=\"77\" fill=\"var(--muted)\" font-size=\"14\">Easy Apply</text></svg>\n```\n\nDone."}]}}
+wait-text Truelogic — Forward Deployed Engineer
+expect-text Pay range
+expect-no-text <svg
+wait 3
+shot {out}/figures.png

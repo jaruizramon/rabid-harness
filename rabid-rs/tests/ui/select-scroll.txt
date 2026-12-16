@@ -1,0 +1,41 @@
+# Chat text selects like a page (drag, double-click a word), clicking clears it;
+# the middle button autoscrolls and the scrollbar's track pages.
+wait-text think:
+frame {"type": "message_start", "message": {"role": "assistant", "content": [{"type": "text", "text": "Paragraph 1: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 2: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 3: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 4: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 5: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 6: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 7: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 8: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 9: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 10: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 11: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 12: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 13: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 14: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 15: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 16: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 17: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 18: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 19: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 20: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 21: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 22: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 23: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 24: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 25: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 26: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 27: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 28: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 29: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 30: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 31: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 32: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 33: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 34: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 35: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 36: the labor market keeps hiring slowly while openings stay flat.\n\nZebrafish\n\nParagraph 37: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 38: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 39: the labor market keeps hiring slowly while openings stay flat.\n\nParagraph 40: the labor market keeps hiring slowly while openings stay flat."}]}}
+wait-text Paragraph 40:
+wait 1
+# Drag from one paragraph into the next two.
+press left Paragraph 37:
+move Paragraph 39:
+wait 0.3
+shot {out}/dragging.png
+release left
+expect-selection Paragraph 38: the labor market
+expect-selection Paragraph 38: the labor market keeps hiring slowly while openings stay flat.
+# Double-click: the word.
+press left Zebrafish
+release left
+press left Zebrafish
+release left
+wait 0.2
+expect-selection Zebrafish
+expect-no-text nothing
+# A click on its own clears it.
+wait 0.6
+press left Paragraph 35:
+release left
+wait 0.2
+expect-no-selection
+# Middle button: press, pull up, the transcript scrolls toward the top.
+press middle 700 600
+move 700 250
+wait 1.5
+shot {out}/autoscroll.png
+release middle
+expect-scroll < 40
+# The scrollbar's track pages down.
+press left 1434 820
+release left
+wait 0.3
+expect-scroll > 200
+shot {out}/scrollbar.png

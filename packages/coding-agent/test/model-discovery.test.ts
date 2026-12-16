@@ -2266,6 +2266,69 @@ describe("ModelRegistry runtime discovery", () => {
 		}
 	});
 
+	test("llama.cpp routers without a native /models route are read from /v1/models", async () => {
+		// The Rusting Strata router 404s GET /models but lists `meta.n_ctx` on
+		// /v1/models: discovery and the per-turn refresh both follow it, so a
+		// manager reload to a bigger window replaces the stale cached one.
+		writeModelCache(
+			"llama.cpp",
+			Date.now(),
+			[
+				buildModel({
+					id: "strata-model",
+					name: "strata-model",
+					provider: "llama.cpp",
+					api: "openai-completions",
+					baseUrl: "http://127.0.0.1:8080/v1",
+					reasoning: false,
+					input: ["text"],
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					contextWindow: 262144,
+					maxTokens: 32768,
+				}),
+			],
+			true,
+			"",
+			cacheDbPath,
+		);
+		let served = 360000;
+		const fetchMock: FetchImpl = async input => {
+			const url = String(input);
+			const json = (body: unknown) =>
+				new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+			if (url === "http://127.0.0.1:8080/models") {
+				return new Response(JSON.stringify({ error: { message: "no route GET /models" } }), { status: 404 });
+			}
+			if (url === "http://127.0.0.1:8080/v1/models") {
+				return json({
+					object: "list",
+					data: [
+						{ id: "strata-model", object: "model", meta: { n_ctx: served, n_ctx_train: 1048576 } },
+						{ id: "sleeping-model", object: "model" },
+					],
+				});
+			}
+			if (url === "http://127.0.0.1:8080/props") {
+				return json({ default_generation_settings: { params: {}, n_ctx: served }, model_alias: "strata-model" });
+			}
+			throw new Error(`Unexpected URL: ${url}`);
+		};
+		const registry = new ModelRegistry(authStorage, modelsJsonPath, { fetch: fetchMock });
+		const stale = registry.find("llama.cpp", "strata-model");
+		if (!stale) throw new Error("cached llama.cpp model missing");
+		expect(stale.contextWindow).toBe(262144);
+		const refreshed = await registry.refreshSelectedModelMetadata(stale);
+		expect(refreshed.contextWindow).toBe(360000);
+
+		served = 131072;
+		const shrunk = await registry.refreshSelectedModelMetadata(refreshed);
+		expect(shrunk.contextWindow).toBe(131072);
+
+		await registry.refresh("online");
+		expect(registry.find("llama.cpp", "strata-model")?.contextWindow).toBe(131072);
+		expect(registry.find("llama.cpp", "sleeping-model")).toBeDefined();
+	});
+
 	test("llama.cpp selected model refresh patches newly loaded meta n_ctx and unlimited output limit", async () => {
 		writeModelCache(
 			"llama.cpp",

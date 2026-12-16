@@ -1,0 +1,11 @@
+[package]
+name = "rabid-scene3d"
+description = "scene3d data model and engine-free mesh generation (port of tools/scene3d.ts rendering)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

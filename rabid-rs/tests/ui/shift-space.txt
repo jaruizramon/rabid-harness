@@ -1,0 +1,11 @@
+# Typing in capitals with Shift held still types spaces.
+wait-text think:
+type one two
+wait 0.2
+key shift+space
+wait 0.2
+key-down shift
+type THREE FOUR
+key-up shift
+wait 0.2
+expect-input one two THREE FOUR

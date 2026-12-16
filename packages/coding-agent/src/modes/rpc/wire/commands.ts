@@ -203,10 +203,20 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	{
 		name: "set_model",
 		doc: "Select a model by provider and id.",
-		params: { provider: "string", modelId: "string" },
+		params: {
+			provider: "string",
+			modelId: "string",
+			"temporary?": doc("boolean", "Session-only switch: saved model roles stay unchanged."),
+		},
 		result: "ModelInfo",
 	},
-	{ name: "cycle_model", doc: "Cycle to the next model.", result: "ModelCycleResult", nullable: true },
+	{
+		name: "cycle_model",
+		doc: "Cycle to the next model (or the previous one with `direction: \"backward\"`).",
+		params: { "direction?": "'forward' | 'backward'" },
+		result: "ModelCycleResult",
+		nullable: true,
+	},
 	{
 		name: "get_available_models",
 		doc: "List available models.",
@@ -249,6 +259,40 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	{ name: "abort_bash", doc: "Abort the running shell command." },
 
 	{ name: "get_session_stats", doc: "Session statistics.", result: "SessionStats" },
+	{
+		name: "get_swarm_models",
+		doc: "Models a swarm can fan out to, and the one to preselect.",
+		result: { models: "SwarmModel[]", "preferred?": "string" },
+	},
+	{
+		name: "swarm_run",
+		doc: "Send one prompt to several models at once; progress streams as `swarm_event` frames.",
+		params: {
+			prompt: "string",
+			selectors: doc("string[]", "`provider/id` of each model."),
+			"maxTokens?": "number.integer",
+			"thinkingBudget?": doc("number.integer", "Thinking tokens; 0 disables reasoning."),
+		},
+		result: { selectors: doc("string[]", "Models that started.") },
+	},
+	{
+		name: "swarm_abort",
+		doc: "Cancel the running swarm (a `swarm_run`, or a run of the agent's `swarm` tool).",
+		result: { aborted: "boolean" },
+	},
+	{ name: "get_usage_report", doc: "Provider usage and limits plus session totals (`/usage` as data).", result: "UsageReportResult" },
+	{
+		name: "chart_table",
+		doc: "The chart the TUI draws under a numeric table, as SVG with unresolved figure tokens (`var(--c1)`, …); absent when the table is not worth charting.",
+		params: { header: "string[]", rows: "string[][]" },
+		result: { "svg?": "string" },
+	},
+	{
+		name: "list_sessions",
+		doc: "Saved sessions for `/resume`: this project's (default) or every project's, pinned first.",
+		params: { "scope?": "'project' | 'all'" },
+		result: "SessionListResult",
+	},
 	{
 		name: "export_html",
 		doc: "Export the session as HTML; returns the written path.",

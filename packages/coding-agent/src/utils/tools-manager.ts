@@ -70,7 +70,9 @@ async function writeResponseBody(
 interface ToolConfig {
 	name: string;
 	repo: string; // GitHub repo (e.g., "sharkdp/fd")
-	binaryName: string; // Name of the binary inside the archive
+	binaryName: string; // Installed binary name (and its name inside the archive unless archiveBinary is set)
+	archiveBinary?: string; // Binary name inside the archive when it differs from binaryName
+	version?: string; // Pinned release; skips the latest-release lookup
 	tagPrefix: string; // Prefix for tags (e.g., "v" for v1.0.0, "" for 1.0.0)
 	isDirectBinary?: boolean; // If true, asset is a direct binary (not an archive)
 	getAssetName: (version: string, plat: string, architecture: string) => string | null;
@@ -115,6 +117,20 @@ const TOOLS: Record<string, ToolConfig> = {
 			return null;
 		},
 	},
+	// scene3d `sculta` op. Pinned: the tool prompt documents this release's language. v0.4.6
+	// predates the forma → sculta rename, so its assets and binary still carry the old name.
+	sculta: {
+		name: "sculta",
+		repo: "wrong-nebula/sculta",
+		binaryName: "sculta",
+		archiveBinary: "forma",
+		version: "0.4.6",
+		tagPrefix: "v",
+		getAssetName: (_version, plat, architecture) => {
+			if (plat !== "linux") return null; // releases ship static musl Linux builds only
+			return `forma-linux-${architecture === "arm64" ? "aarch64" : "x86_64"}-musl.tar.gz`;
+		},
+	},
 	"yt-dlp": {
 		name: "yt-dlp",
 		repo: "yt-dlp/yt-dlp",
@@ -149,7 +165,7 @@ const PYTHON_TOOLS: Record<string, PythonPackageToolConfig> = {
 	},
 };
 
-export type ToolName = "sd" | "sg" | "yt-dlp" | "trafilatura";
+export type ToolName = "sd" | "sg" | "sculta" | "yt-dlp" | "trafilatura";
 
 // Get the path to a tool (system-wide or in our tools dir)
 export function getToolPath(tool: ToolName): string | null {
@@ -257,8 +273,7 @@ async function downloadTool(
 	const plat = os.platform();
 	const architecture = os.arch();
 
-	// Get latest version
-	const version = await getLatestVersion(config.repo, signal);
+	const version = config.version ?? (await getLatestVersion(config.repo, signal));
 
 	// Get asset name for this platform
 	const assetName = config.getAssetName(version, plat, architecture);
@@ -302,21 +317,18 @@ async function downloadTool(
 			throw new Error(`Failed to extract ${assetName}: ${err instanceof Error ? err.message : String(err)}`);
 		}
 
-		// Find the binary in extracted files
-		// ast-grep releases the binary directly in the zip, not in a subdirectory
-		let extractedBinary: string;
-		if (tool === "sg") {
-			extractedBinary = path.join(tmp.path(), config.binaryName + binaryExt);
-		} else {
-			const extractedDir = path.join(tmp.path(), assetName.replace(/\.(tar\.gz|zip)$/, ""));
-			extractedBinary = path.join(extractedDir, config.binaryName + binaryExt);
+		// The binary sits at the archive root (ast-grep, sculta) or in a directory named after the asset (sd)
+		const archived = (config.archiveBinary ?? config.binaryName) + binaryExt;
+		const candidates = [
+			path.join(tmp.path(), archived),
+			path.join(tmp.path(), assetName.replace(/\.(tar\.gz|zip)$/, ""), archived),
+		];
+		const extractedBinary = candidates.find(candidate => fs.existsSync(candidate));
+		if (!extractedBinary) {
+			throw new Error(`Binary not found in archive: ${candidates.join(" or ")}`);
 		}
-
-		if (fs.existsSync(extractedBinary)) {
-			await fs.promises.rename(extractedBinary, binaryPath);
-		} else {
-			throw new Error(`Binary not found in archive: ${extractedBinary}`);
-		}
+		// copy, not rename: the extract dir is usually on tmpfs, the tools dir on disk (EXDEV)
+		await fs.promises.copyFile(extractedBinary, binaryPath);
 
 		// Make executable (Unix only)
 		if (plat !== "win32") {

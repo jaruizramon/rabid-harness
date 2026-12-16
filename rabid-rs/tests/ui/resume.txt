@@ -1,0 +1,22 @@
+# /resume: picker lists saved conversations, search filters, Esc clears then
+# closes; Tab asks for every project's. (Switching itself is the harness's
+# switch_session, not exercised here: the fixture paths do not exist.)
+wait-text think:
+type /resume
+key enter
+wait-text Resume · this project
+key esc
+wait-gone Resume · this project
+resume {root}/tests/ui/fixtures/sessions.json
+wait-text Hedge cap fix
+expect-text interrupted
+expect-text open
+expect-text 3 conversations
+shot {out}/list.png
+type three
+wait-text 1 of 3 conversations
+expect-no-text Hedge cap fix
+key esc
+wait-text 3 conversations
+key esc
+wait-gone Hedge cap fix

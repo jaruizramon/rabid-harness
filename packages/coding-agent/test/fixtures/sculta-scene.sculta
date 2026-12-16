@@ -1,0 +1,6 @@
+base = box(2,2,0.2)
+_post = cyl(0.05, 1)
+inst(_post, at=[(-0.9,-0.9,0.6),(0.9,-0.9,0.6)], name="post", group="frame/legs")
+top = box(2,2,0.1) | move(0,0,1.15) | group("frame")
+wedge = extrude2d([(0,0),(0.6,0),(0,0.3)], 0, 0.2) | mat("paint", color=(0.2,0.4,0.8)) | move(1.2,0,0)
+wedge_m = extrude2d([(0,0),(0.6,0),(0,0.3)], 0, 0.2) | mirror(x) | move(-1.2,0,0)

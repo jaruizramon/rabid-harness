@@ -1,0 +1,12 @@
+# The question dialog's "Other" fields take typing: the dialog is not rebuilt
+# every frame, and picking an option keeps what was typed.
+wait-text think:
+frame {"type": "extension_ui_request", "id": "ask-1", "method": "ask", "title": "Question", "questions": [{"id": "q1", "header": "What is the 60k?", "question": "What is the 60k?", "recommended": 0, "options": [{"label": "60k tokens of context", "description": "Cap image/video input at 60k LLM tokens per request"}, {"label": "60 MB of VRAM", "description": "Fixed VRAM reserve for the encoder"}]}, {"id": "q2", "header": "Compression before the card?", "question": "Compression before the card?", "recommended": 0, "options": [{"label": "Downscale only (Lanczos)", "description": "Resize to the token budget"}, {"label": "Re-encode JPEG q95", "description": "Smaller transfer, slightly lossy"}]}]}
+wait-text Re-encode JPEG q95
+type tokens per frame
+wait 1
+expect-field tokens per frame
+click-text Re-encode JPEG q95
+wait 1
+expect-field tokens per frame
+shot {out}/ask.png

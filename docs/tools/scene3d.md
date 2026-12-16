@@ -4,7 +4,8 @@
 
 ## Source
 
-- Entry: `packages/coding-agent/src/tools/scene3d.ts` (style grammar in `scene3d-styles.ts`)
+- Entry: `packages/coding-agent/src/tools/scene3d.ts` (style grammar in `scene3d-styles.ts`, Sculta bridge and GLB reader in `scene3d-sculta.ts`)
+- Sculta binary: `utils/tools-manager.ts` entry `sculta`, pinned to release v0.4.6 of `wrong-nebula/sculta`.
 - Model-facing prompt: `packages/coding-agent/src/prompts/tools/scene3d.md`
 - Registration: `packages/coding-agent/src/tools/index.ts` (`BUILTIN_TOOLS`), `tools/builtin-names.ts`.
 - Emitted page: one HTML file, `three.min.js` from the same directory or a CDN, orbit + WASD walk camera, instanced window grids.
@@ -18,6 +19,7 @@
 | `building` | House/structure shell with floors, walls, partitions, stairs, windows, roof; `cutaway` opens it; `partitions` defaults false when cutaway, true when closed. |
 | `figure`   | Human body from the 8-head canon; `skin`/`top`/`trousers`/`shoes`/`sleeves` recolour body parts without adding garment geometry. |
 | `part`     | Literal pieces: `{tag, label, shape, w, h, d, x, y, z, material, color, on, ...}`.            |
+| `sculta`   | Model with a Sculta-Pipe script: `tag`, `code`, `x`/`y`/`z`, `on`, `free`, `material`, `color`, `label`. Each exported node becomes a `mesh` part. |
 | `windows`  | Replace a part's facade grid: `on`, `rows`, `cols`.                                          |
 | `cornice`  | Cornice band on a part: `on`, `height`, `overhang`, `material`.                              |
 | `door`     | Door leaf on a wall: `on`, `width`, `height`, `color`.                                       |
@@ -66,6 +68,42 @@ coordinates miss the host, the tool retries the host-derived placement and repor
 `rotY` from `start`; tags become `<tag>_1..<tag>_N`. Explicit x/z is rejected with `radial`.
 `emit` warns when a path previously held a different part count; use one path per scene and `reset`
 between scenes.
+
+## Sculta
+
+`sculta` runs `code` through [Sculta](https://github.com/wrong-nebula/sculta) (GPL-3.0-or-later),
+a headless B-rep/CSG modeller. It covers booleans, bevels, shells, threads, lofts, gears and text
+that the shapes above cannot express. Sculta runs as a separate program and is never linked:
+`ensureTool("sculta")` uses `sculta` from the tools dir or `PATH`, and otherwise downloads the
+pinned v0.4.6 static musl release. That release still names its assets and binary `forma`, from
+before the project was renamed, and it ships only Linux x86_64/aarch64 builds. On other platforms,
+put a `sculta` binary built with `cargo build --release` on `PATH`.
+
+The tool runs `sculta eval --critique --scene --out <tmp>.glb -` with the script on stdin and a
+60 s timeout. A non-zero exit, such as a syntax error or a strict-mode invariant rollback, rejects
+the call with Sculta's stderr. The GLB reader (`parseScultaGlb`) walks the scene's node tree. It
+bakes each node's world transform (matrix or TRS through groups, instances and deduplicated
+meshes; inverse-transpose normals; reversed winding under a mirroring transform), and it returns
+one mesh per mesh-bearing node. glTF is Y up, so Sculta's Z-up script frame arrives as scene3d's
+frame, with script `+y` mapped to scene `-z`. The reader accepts only what Sculta writes: one
+embedded buffer, float `VEC3` attributes, unsigned indices and triangle lists.
+
+| Rule      | Behaviour                                                                                             |
+| --------- | ----------------------------------------------------------------------------------------------------- |
+| Tags      | one node → `<tag>`; several → `<tag>_<node name>` (`_name` script parts are local and not exported)   |
+| Placement | the group's footprint centre goes to `x`/`z` (default: the host centre, else 0) and its bottom to `y` (default: the host top, else 0) |
+| Hosting   | the lowest part takes `on`/`free` and must touch the host; every other part has `host` = that part  |
+| Material  | `material`/`color` override; otherwise the node's glTF base colour (to sRGB) as `accent`, else `stone` |
+| Budget    | 20,000 triangles per call (`MAX_SCULTA_TRIANGLES`); the scene part cap still applies                  |
+
+A `mesh` part stores `mesh: {positions, normals, indices}`: flat arrays relative to its base centre
+(`x`, `y`, `z`), with positions rounded to 4 decimals and normals to 3. `w`/`h`/`d` are the mesh
+bounds, so every bounds-based check (`validate`, `hanging`, `intersect`, groom, camera framing)
+treats it like a box of that size. The one exception is `coplanar`: bounds are not faces, so
+meshes are skipped and Sculta's own `--critique` lint, printed in the reply, reports contact. The
+page draws a `mesh` part as a `BufferGeometry` placed at its base centre, and `rabid-scene3d`
+(`Shape::Mesh`, `MeshPayload`) builds the same mesh for the native view. `carve` and `slice`
+refuse mesh hosts, as they refuse any non-box host.
 
 ## Separate elements
 

@@ -1,0 +1,5 @@
+# rabid-rs cargo environment (self-contained: this directory becomes its own repository).
+[env]
+# Load libfontconfig at runtime (system font discovery) instead of linking it at build time,
+# so building needs no fontconfig development headers.
+RUST_FONTCONFIG_DLOPEN = "1"

@@ -45,6 +45,7 @@ tower, a house, a figure) still use `massing`/`building`/`figure` with a `tag` s
 | a round tower or a tower cluster      | `part` with `cylinder` shafts + cylinder bands → `emit`           |
 | several buildings or a street         | repeated `building` / `massing` with `tag` + `x`/`z`, then `emit` |
 | a playable map / level                | `part` floor + walls + labelled zones → `groom` → `emit`          |
+| a machined or organic object (holes, bevels, threads, lofts) | `sculta` with a Sculta-Pipe `code` → `emit` |
 | anything else                         | `part` (batched with `on`/`mount`) → `emit`                       |
 
 `emit` is the only op that writes a file. `building` and `figure` derive every dimension they can,
@@ -185,6 +186,32 @@ bands are short cylinders slightly wider than their shaft. If the reference is a
 each shaft's measured centre, diameter and height from the image — do not copy a fixed layout or
 a fixed number of shafts. The reference and the brief decide the composition; `calculate` and the
 returned extents keep it dimensionally honest.
+
+**Sculta.** `sculta` models a part from a Sculta-Pipe script (`code`). Use it for what boxes
+cannot do: a flange with bolt holes, a bevelled enclosure, a threaded bolt, a gear, a mug, a
+lofted hull, an extruded profile. The script is **Z up** (`box(sx, sy, sz)`, `sz` is height);
+the tool turns it Y up. Every named part becomes a `mesh` part: `<tag>` when there is one, else
+`<tag>_<name>`. `_name` parts are local helpers and are not exported. Placement belongs to the
+tool, not the script: the group's footprint centre lands on `x`/`z` and its bottom on `y`.
+With `on`, omitted axes come from the host (its centre and its top). Without `on` it stands on
+the ground. The lowest part takes `on`/`free` and the other parts are hosted on it. `material`/`color`
+override the script's `mat(...)` colour, which otherwise renders as `accent`. A boolean that would
+leave a broken solid is rejected with Sculta's own error; fix the script and resend it. One call
+holds at most 20,000 triangles; lower `segs` or use `decimate(0.5)`.
+
+```
+name = expr | op | op           # one part per line; `|` chains ops; multi-line ok
+box(sx,sy,sz) cyl(r,h,segs=32) cone(r0,r1,h) sphere(r) torus(R,r) pipe(ro,ri,h)
+revolve([(r,z),...]) extrude2d([(x,y),...],z0,z1) loft([(z,[(x,y),...]),...]) gear(z,m=,h=,bore=) thread(r_minor,r_major,pitch,turns) text3d("T",height=,depth=)
+add(b,at=) cut(b,at=[(x,y,z),...]) intersect(b) mirror(x) array(n,step) radial(n,r=)
+shell(t,open_top=true) subsurf(levels=1) bevel(vertical|top_rim|bottom_rim|outer_rim|all, w)
+move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) on(base) mat(name,color=(r,g,b)) decimate(0.5)
+inst(_proto, at=[(x,y,z),...], name="leg")   # repeated copies without booleans
+```
+
+Example: `{op:"sculta", tag:"flange", on:"plinth", code:"flange = box(2, 1.2, 0.3) | bevel(vertical, 0.1) | cut(cyl(0.3, 1)) | cut(cyl(0.08, 1), at=[(-0.75,-0.4,0),(0.75,0.4,0)])"}`.
+The reply lists each part's placed span and size, then Sculta's report. The report's bboxes are in
+the script's Z-up frame, and its `lint[...]` lines name parts that interpenetrate or float.
 
 **Batch.** `part` also takes `parts: [...]`, each entry with the same fields as a single part.
 Use one batch for lamps, trees, road segments, windows and repeated decoration instead of dozens

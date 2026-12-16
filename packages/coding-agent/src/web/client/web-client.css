@@ -738,6 +738,11 @@ rabid-tool-view {
 	font-family: var(--font-mono);
 	border-color: var(--bashMode);
 }
+/* Esc armed a steer: Enter sends this message into the running turn. */
+.composer textarea.steerarmed {
+	border-color: var(--accent);
+	box-shadow: 0 0 0 1px var(--accent-muted);
+}
 .composer .round {
 	width: var(--tap);
 	height: var(--tap);

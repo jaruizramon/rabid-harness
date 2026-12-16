@@ -1,0 +1,21 @@
+# Narrow columns: a header never overlaps the next column (its longest word sets
+# the column's minimum width); long tokens break instead.
+wait-text think:
+click-id pane-menu
+wait-text Split right
+click-text Split right
+wait-text Open a conversation
+click-text New session
+wait-gone Open a conversation
+wait 4
+click-id pane-menu
+wait-text Split right
+click-text Split right
+wait-text Open a conversation
+click-text New session
+wait-gone Open a conversation
+wait 6
+frame {"type": "message_start", "message": {"role": "assistant", "content": [{"type": "text", "text": "Main queue (direct ATS, verified live):\n\n| Priority | Job | Why |\n|---|---|---|\n| 2 | Truelogic \u2014 Forward Deployed Engineer (LatAm remote, Ashby) | FDE lane, no years gate, AI-native apps/agents wanted, USD pay, PR-eligible |\n| 2 | Genesis10 \u2014 Junior Generative AI Engineer (remote US, $120-160K, Dice \u2014 posted 1 hr ago) | Law-firm AI team; RAG + LLM API + Python = his stack |\n| 3 | Pangram Labs \u2014 ML Engineer (Brooklyn onsite, Ashby) | CUDA/vLLM nice-to-haves = his llama.cpp patch lane; https://jobs.ashbyhq.com/pangram/very-long-token-without-spaces-1234567890 |\n"}]}}
+wait-text Priority
+wait 1
+shot {out}/narrow.png

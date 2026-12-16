@@ -1,0 +1,17 @@
+# Two panes: expanding a notice in one leaves the other's alone.
+wait-text think:
+wait-text show all
+click-id pane-menu
+wait-text Split right
+click-text Split right
+wait-text Open a conversation
+click-text New session
+wait-gone Open a conversation
+# Wait until both panes show the collapsed MCP notice.
+wait 6
+shot {out}/both-collapsed.png
+click-text show all
+wait 0.5
+expect-text show less
+expect-text show all
+shot {out}/one-expanded.png

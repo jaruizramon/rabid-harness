@@ -6,13 +6,13 @@
  */
 import type { AgentMessage, AgentToolResult, ThinkingLevel, ToolLoadMode } from "@rabid/agent-core";
 import type { CompactionResult } from "@rabid/agent-core/compaction";
-import type { AssistantMessageEvent, Effort, ImageContent, Model, ToolExample } from "@rabid/ai";
+import type { AssistantMessageEvent, Effort, ImageContent, Model, ToolExample, UsageReport } from "@rabid/ai";
 import type { BashResult } from "../../exec/bash-executor";
 import type { ContextUsage } from "../../extensibility/extensions/types";
 import type { AgentSessionEvent, SessionStats } from "../../session/agent-session";
 import type { RestoredQueuedMessage } from "../../session/agent-session-types";
 import type { CacheWarmingMode } from "../../session/cache-warmer";
-import type { FileEntry, SessionEntry, SessionTreeNode } from "../../session/session-entries";
+import type { FileEntry, SessionEntry, SessionTreeNode, UsageStatistics } from "../../session/session-entries";
 import type { UsageLimitState } from "../../session/usage-limit";
 import type { AvailableSlashCommandSource } from "../../slash-commands/available-commands";
 import type { AgentProgress } from "@rabid/tui/tools/task";
@@ -24,6 +24,7 @@ import type { RpcMessagesPage } from "./rpc-messages";
 import type { GoalModeState } from "../../goals/state";
 import type { RpcGoalOp, RpcGoalResult } from "./rpc-goal";
 import type { BtwHistoryRecord } from "../../session/btw-history";
+import type { SwarmModelInfo } from "../../swarm/models";
 
 // ============================================================================
 // RPC Commands (stdin)
@@ -78,8 +79,8 @@ export type RpcCommand =
 	| { id?: string; type: "live_mute"; muted?: boolean }
 
 	// Model
-	| { id?: string; type: "set_model"; provider: string; modelId: string }
-	| { id?: string; type: "cycle_model" }
+	| { id?: string; type: "set_model"; provider: string; modelId: string; temporary?: boolean }
+	| { id?: string; type: "cycle_model"; direction?: "forward" | "backward" }
 	| { id?: string; type: "get_available_models" }
 
 	// Thinking
@@ -109,6 +110,21 @@ export type RpcCommand =
 
 	// Session
 	| { id?: string; type: "get_session_stats" }
+	| { id?: string; type: "get_usage_report" }
+	| { id?: string; type: "list_sessions"; scope?: "project" | "all" }
+	| { id?: string; type: "chart_table"; header: string[]; rows: string[][] }
+
+	// Swarm: one prompt to several models at once (TUI Alt+S)
+	| { id?: string; type: "get_swarm_models" }
+	| {
+			id?: string;
+			type: "swarm_run";
+			prompt: string;
+			selectors: string[];
+			maxTokens?: number;
+			thinkingBudget?: number;
+	  }
+	| { id?: string; type: "swarm_abort" }
 	| { id?: string; type: "export_html"; outputPath?: string }
 	| { id?: string; type: "switch_session"; sessionPath: string; provider?: string; modelId?: string }
 	| { id?: string; type: "branch"; entryId: string }
@@ -341,6 +357,38 @@ export interface RpcHandoffResult {
 
 export type RpcSubagentSubscriptionLevel = "off" | "progress" | "events";
 
+/** `/usage` as data: provider limit reports plus this session's token and cost totals. */
+/** One saved session, as the `/resume` picker lists it. */
+export interface RpcSessionListEntry {
+	path: string;
+	id: string;
+	cwd: string;
+	title?: string;
+	firstMessage: string;
+	/** ms since epoch: last conversational message, else file mtime. */
+	modified: number;
+	messageCount: number;
+	status?: string;
+}
+
+/** `list_sessions` result: saved sessions, pinned first, then newest. */
+export interface RpcSessionList {
+	sessions: RpcSessionListEntry[];
+	/** The session file this RPC session is on now. */
+	current?: string;
+}
+
+export interface RpcUsageReport {
+	/** Provider usage and limits (empty when no provider reports any); `raw` is dropped. */
+	reports: Omit<UsageReport, "raw">[];
+	stats: UsageStatistics;
+	/** Provider of the session's current model, and the account it is signed in as. */
+	currentProvider?: string;
+	activeAccount?: unknown;
+	/** Server clock, so countdowns to `resetsAt` do not depend on the client's. */
+	now: number;
+}
+
 export interface RpcSubagentSnapshot {
 	id: string;
 	index: number;
@@ -539,6 +587,18 @@ export type RpcResponse =
 
 	// Session
 	| { id?: string; type: "response"; command: "get_session_stats"; success: true; data: SessionStats }
+	| { id?: string; type: "response"; command: "get_usage_report"; success: true; data: RpcUsageReport }
+	| { id?: string; type: "response"; command: "list_sessions"; success: true; data: RpcSessionList }
+	| { id?: string; type: "response"; command: "chart_table"; success: true; data: { svg?: string } }
+	| {
+			id?: string;
+			type: "response";
+			command: "get_swarm_models";
+			success: true;
+			data: { models: Omit<SwarmModelInfo, "model">[]; preferred?: string };
+	  }
+	| { id?: string; type: "response"; command: "swarm_run"; success: true; data: { selectors: string[] } }
+	| { id?: string; type: "response"; command: "swarm_abort"; success: true; data: { aborted: boolean } }
 	| { id?: string; type: "response"; command: "export_html"; success: true; data: { path: string } }
 	| { id?: string; type: "response"; command: "switch_session"; success: true; data: { cancelled: boolean } }
 	| { id?: string; type: "response"; command: "branch"; success: true; data: { text: string; cancelled: boolean } }

@@ -1,0 +1,16 @@
+# /login lists sign-in providers with Claude Pro/Max first; Esc closes it.
+wait-text think:
+type /log
+wait-text Sign in to a provider
+expect-text Remove a signed-in account
+key esc
+key ctrl+a
+key backspace
+type /login
+key enter
+wait-text Anthropic (Claude Pro/Max)
+expect-text Sign in
+shot {out}/login.png
+key esc
+wait-gone Anthropic (Claude Pro/Max)
+expect-input 

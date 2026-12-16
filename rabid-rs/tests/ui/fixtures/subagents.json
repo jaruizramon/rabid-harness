@@ -1,0 +1,9 @@
+[
+  {"id": "ScoutA", "index": 0, "agent": "explore", "agentSource": "bundled", "status": "running",
+   "description": "Map the RPC login flow", "lastUpdate": 0,
+   "progress": {"currentTool": "grep", "currentToolArgs": "get_login_providers", "toolCount": 7, "tokens": 18200}},
+  {"id": "WriterB", "index": 1, "agent": "task", "agentSource": "bundled", "status": "completed",
+   "description": "Draft the usage sheet", "lastUpdate": 0, "progress": {"toolCount": 12, "tokens": 40100}},
+  {"id": "FixerC", "index": 2, "agent": "task", "agentSource": "bundled", "status": "failed",
+   "task": "Patch the wire DSL", "lastUpdate": 0, "progress": {"toolCount": 3, "tokens": 5100}}
+]

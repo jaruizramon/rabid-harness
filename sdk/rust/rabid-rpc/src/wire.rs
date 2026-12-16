@@ -3310,6 +3310,84 @@ pub struct SessionStats {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmModel {
+	pub selector: String,
+	pub provider: String,
+	pub id: String,
+	pub local: bool,
+	pub loaded: bool,
+	pub description: String,
+	#[serde(rename = "contextWindow", deserialize_with = "Deserialize::deserialize")]
+	pub context_window: Option<f64>,
+	#[serde(rename = "maxOutputTokens", deserialize_with = "Deserialize::deserialize")]
+	pub max_output_tokens: Option<f64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageStatistics {
+	pub input: f64,
+	pub output: f64,
+	#[serde(rename = "cacheRead")]
+	pub cache_read: f64,
+	#[serde(rename = "cacheWrite")]
+	pub cache_write: f64,
+	#[serde(rename = "totalTokens")]
+	pub total_tokens: f64,
+	#[serde(rename = "orchestrationInput")]
+	pub orchestration_input: f64,
+	#[serde(rename = "orchestrationOutput")]
+	pub orchestration_output: f64,
+	#[serde(rename = "orchestrationCacheRead")]
+	pub orchestration_cache_read: f64,
+	#[serde(rename = "premiumRequests")]
+	pub premium_requests: f64,
+	pub cost: f64,
+	#[serde(rename = "subagentCost")]
+	pub subagent_cost: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionListEntry {
+	pub path: String,
+	pub id: String,
+	pub cwd: String,
+	#[serde(rename = "firstMessage")]
+	pub first_message: String,
+	/// ms since epoch: last conversational message, else file mtime.
+	pub modified: f64,
+	#[serde(rename = "messageCount")]
+	pub message_count: i64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub title: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionListResult {
+	pub sessions: Vec<SessionListEntry>,
+	/// The session file this RPC session is on now.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub current: Option<String>,
+}
+
+/// `/usage` as data.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageReportResult {
+	/// Provider usage and limit reports (`UsageReport` without `raw`).
+	pub reports: Vec<Map<String, Value>>,
+	pub stats: UsageStatistics,
+	/// Server clock (ms since epoch) for countdowns to `resetsAt`.
+	pub now: f64,
+	#[serde(rename = "currentProvider", default, skip_serializing_if = "Option::is_none")]
+	pub current_provider: Option<String>,
+	#[serde(rename = "activeAccount", default, skip_serializing_if = "Option::is_none")]
+	pub active_account: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessagesPage {
 	pub messages: Vec<AgentMessage>,
 	#[serde(rename = "totalMessages")]
@@ -4266,6 +4344,15 @@ pub struct BtwRecordEvent {
 	pub record: BtwHistoryRecord,
 }
 
+/// Progress of a swarm run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmEvent {
+	/// A `swarm_run` of this host, or a run of the agent's `swarm` tool.
+	pub source: SwarmEventSource,
+	/// `kind`: `start` (prompt, selectors, models, budgets), `delta` (selector, delta), `answer` (selector, status, text, error?) or `finish`.
+	pub event: Map<String, Value>,
+}
+
 /// Output of a builtin slash command.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandOutputEvent {
@@ -4929,6 +5016,8 @@ pub enum RpcNotification {
 	BtwRecord(BtwRecordEvent),
 	/// Output of a builtin slash command.
 	CommandOutput(CommandOutputEvent),
+	/// Progress of a swarm run.
+	SwarmEvent(SwarmEvent),
 	/// A builtin slash command changed the session title.
 	SessionInfoUpdate(SessionInfoUpdateEvent),
 	/// A builtin slash command changed the model configuration.
@@ -4961,6 +5050,7 @@ impl RpcNotification {
 			Some("btw_delta") => |value| serde_json::from_value(value).map(Self::BtwDelta),
 			Some("btw_record") => |value| serde_json::from_value(value).map(Self::BtwRecord),
 			Some("command_output") => |value| serde_json::from_value(value).map(Self::CommandOutput),
+			Some("swarm_event") => |value| serde_json::from_value(value).map(Self::SwarmEvent),
 			Some("session_info_update") => |value| serde_json::from_value(value).map(Self::SessionInfoUpdate),
 			Some("config_update") => |value| serde_json::from_value(value).map(Self::ConfigUpdate),
 			Some("rpc_frame_error") => |value| serde_json::from_value(value).map(Self::RpcFrameError),
@@ -4990,6 +5080,7 @@ impl Serialize for RpcNotification {
 			Self::BtwDelta(member) => serialize_tagged(member, &[("type", "btw_delta")], serializer),
 			Self::BtwRecord(member) => serialize_tagged(member, &[("type", "btw_record")], serializer),
 			Self::CommandOutput(member) => serialize_tagged(member, &[("type", "command_output")], serializer),
+			Self::SwarmEvent(member) => serialize_tagged(member, &[("type", "swarm_event")], serializer),
 			Self::SessionInfoUpdate(member) => serialize_tagged(member, &[("type", "session_info_update")], serializer),
 			Self::ConfigUpdate(member) => serialize_tagged(member, &[("type", "config_update")], serializer),
 			Self::RpcFrameError(member) => serialize_tagged(member, &[("type", "rpc_frame_error")], serializer),
@@ -5024,7 +5115,7 @@ impl RpcServerFrame {
 		let decode: fn(Value) -> Result<Self, serde_json::Error> = match value.get("type").and_then(Value::as_str) {
 			Some("response") => |value| serde_json::from_value(value).map(Self::Response),
 			Some("host_tool_call" | "host_tool_cancel" | "host_uri_request" | "host_uri_cancel") => |value| serde_json::from_value(value).map(Self::RpcHostRequest),
-			Some("ready" | "prompt_result" | "session_settled" | "extension_error" | "extension_ui_request" | "available_commands_update" | "subagent_lifecycle" | "subagent_progress" | "subagent_event" | "live_phase" | "live_levels" | "live_transcript" | "live_end" | "btw_delta" | "btw_record" | "command_output" | "session_info_update" | "config_update" | "rpc_frame_error" | "agent_start" | "agent_end" | "turn_start" | "turn_end" | "message_start" | "message_update" | "message_end" | "tool_execution_start" | "tool_execution_update" | "tool_stream_update" | "tool_execution_end" | "auto_compaction_start" | "auto_compaction_end" | "auto_retry_start" | "auto_retry_end" | "cache_warming_start" | "cache_warming_end" | "retry_fallback_applied" | "retry_fallback_succeeded" | "model_changed" | "config_warnings_changed" | "advisor_cost_changed" | "advisor_yielded" | "ttsr_triggered" | "todo_reminder" | "todo_auto_clear" | "irc_message" | "notice" | "thinking_level_changed" | "goal_updated" | "queue_update") => |value| serde_json::from_value(value).map(Self::RpcNotification),
+			Some("ready" | "prompt_result" | "session_settled" | "extension_error" | "extension_ui_request" | "available_commands_update" | "subagent_lifecycle" | "subagent_progress" | "subagent_event" | "live_phase" | "live_levels" | "live_transcript" | "live_end" | "btw_delta" | "btw_record" | "command_output" | "swarm_event" | "session_info_update" | "config_update" | "rpc_frame_error" | "agent_start" | "agent_end" | "turn_start" | "turn_end" | "message_start" | "message_update" | "message_end" | "tool_execution_start" | "tool_execution_update" | "tool_stream_update" | "tool_execution_end" | "auto_compaction_start" | "auto_compaction_end" | "auto_retry_start" | "auto_retry_end" | "cache_warming_start" | "cache_warming_end" | "retry_fallback_applied" | "retry_fallback_succeeded" | "model_changed" | "config_warnings_changed" | "advisor_cost_changed" | "advisor_yielded" | "ttsr_triggered" | "todo_reminder" | "todo_auto_clear" | "irc_message" | "notice" | "thinking_level_changed" | "goal_updated" | "queue_update") => |value| serde_json::from_value(value).map(Self::RpcNotification),
 			_ => |value| Ok(Self::Unknown(value)),
 		};
 		decode(value)
@@ -5286,6 +5377,15 @@ pub struct SetModelParams {
 	pub provider: String,
 	#[serde(rename = "modelId")]
 	pub model_id: String,
+	/// Session-only switch: saved model roles stay unchanged.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub temporary: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CycleModelParams {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub direction: Option<CycleModelParamsDirection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5347,6 +5447,54 @@ pub struct SetAutoRetryParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BashParams {
 	pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetSwarmModelsResult {
+	pub models: Vec<SwarmModel>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub preferred: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmRunParams {
+	pub prompt: String,
+	/// `provider/id` of each model.
+	pub selectors: Vec<String>,
+	#[serde(rename = "maxTokens", default, skip_serializing_if = "Option::is_none")]
+	pub max_tokens: Option<i64>,
+	/// Thinking tokens; 0 disables reasoning.
+	#[serde(rename = "thinkingBudget", default, skip_serializing_if = "Option::is_none")]
+	pub thinking_budget: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmRunResult {
+	/// Models that started.
+	pub selectors: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmAbortResult {
+	pub aborted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChartTableParams {
+	pub header: Vec<String>,
+	pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChartTableResult {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub svg: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListSessionsParams {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub scope: Option<ListSessionsParamsScope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5750,6 +5898,24 @@ impl LogoutAccountType {
 	}
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SwarmEventSource {
+	#[serde(rename = "client")]
+	Client,
+	#[serde(rename = "tool")]
+	Tool,
+}
+
+impl SwarmEventSource {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Client => "client",
+			Self::Tool => "tool",
+		}
+	}
+}
+
 /// The constant `true`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct LitTrue;
@@ -5788,6 +5954,42 @@ impl HostUriResultContentType {
 			Self::TextMarkdown => "text/markdown",
 			Self::ApplicationJson => "application/json",
 			Self::TextPlain => "text/plain",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CycleModelParamsDirection {
+	#[serde(rename = "forward")]
+	Forward,
+	#[serde(rename = "backward")]
+	Backward,
+}
+
+impl CycleModelParamsDirection {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Forward => "forward",
+			Self::Backward => "backward",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ListSessionsParamsScope {
+	#[serde(rename = "project")]
+	Project,
+	#[serde(rename = "all")]
+	All,
+}
+
+impl ListSessionsParamsScope {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Project => "project",
+			Self::All => "all",
 		}
 	}
 }
@@ -6432,6 +6634,9 @@ pub struct SetModelCommand {
 	pub provider: String,
 	#[serde(rename = "modelId")]
 	pub model_id: String,
+	/// Session-only switch: saved model roles stay unchanged.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub temporary: Option<bool>,
 }
 
 impl Command for SetModelCommand {
@@ -6444,9 +6649,12 @@ impl Command for SetModelCommand {
 	}
 }
 
-/// Cycle to the next model.
+/// Cycle to the next model (or the previous one with `direction: "backward"`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct CycleModelCommand {}
+pub struct CycleModelCommand {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub direction: Option<CycleModelParamsDirection>,
+}
 
 impl Command for CycleModelCommand {
 	const NAME: &'static str = "cycle_model";
@@ -6698,6 +6906,105 @@ impl Command for GetSessionStatsCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<SessionStats>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Models a swarm can fan out to, and the one to preselect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GetSwarmModelsCommand {}
+
+impl Command for GetSwarmModelsCommand {
+	const NAME: &'static str = "get_swarm_models";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = GetSwarmModelsResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<GetSwarmModelsResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Send one prompt to several models at once; progress streams as `swarm_event` frames.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmRunCommand {
+	pub prompt: String,
+	/// `provider/id` of each model.
+	pub selectors: Vec<String>,
+	#[serde(rename = "maxTokens", default, skip_serializing_if = "Option::is_none")]
+	pub max_tokens: Option<i64>,
+	/// Thinking tokens; 0 disables reasoning.
+	#[serde(rename = "thinkingBudget", default, skip_serializing_if = "Option::is_none")]
+	pub thinking_budget: Option<i64>,
+}
+
+impl Command for SwarmRunCommand {
+	const NAME: &'static str = "swarm_run";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = SwarmRunResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<SwarmRunResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Cancel the running swarm (a `swarm_run`, or a run of the agent's `swarm` tool).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SwarmAbortCommand {}
+
+impl Command for SwarmAbortCommand {
+	const NAME: &'static str = "swarm_abort";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = SwarmAbortResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<SwarmAbortResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Provider usage and limits plus session totals (`/usage` as data).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GetUsageReportCommand {}
+
+impl Command for GetUsageReportCommand {
+	const NAME: &'static str = "get_usage_report";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = UsageReportResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<UsageReportResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// The chart the TUI draws under a numeric table, as SVG with unresolved figure tokens (`var(--c1)`, …); absent when the table is not worth charting.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChartTableCommand {
+	pub header: Vec<String>,
+	pub rows: Vec<Vec<String>>,
+}
+
+impl Command for ChartTableCommand {
+	const NAME: &'static str = "chart_table";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = ChartTableResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<ChartTableResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Saved sessions for `/resume`: this project's (default) or every project's, pinned first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ListSessionsCommand {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub scope: Option<ListSessionsParamsScope>,
+}
+
+impl Command for ListSessionsCommand {
+	const NAME: &'static str = "list_sessions";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = SessionListResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<SessionListResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 

@@ -1,0 +1,37 @@
+# rabid-rs: the harness in Rust. Self-contained on purpose: this directory becomes its own
+# repository (see docs/plans/rust-harness.md). Nothing here may depend on `../packages`,
+# `../crates/rabid-natives` or the root workspace.
+[workspace]
+members = [
+   "crates/rabid-agent-rpc",
+   "crates/rabid-artifacts",
+   "crates/rabid-scene3d",
+   "crates/rabid-ui",
+   "crates/rabid-cli",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+bevy = { version = "0.20.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+crossbeam-channel = "0.5"
+
+rabid-agent-rpc = { path = "crates/rabid-agent-rpc" }
+rabid-artifacts = { path = "crates/rabid-artifacts" }
+rabid-scene3d = { path = "crates/rabid-scene3d" }
+rabid-ui = { path = "crates/rabid-ui" }
+
+# Bevy is slow unoptimised; optimise dependencies even in dev builds.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1

@@ -645,6 +645,61 @@ export interface SessionStats {
 	contextUsage?: ContextUsage;
 }
 
+export interface SwarmModel {
+	selector: string;
+	provider: string;
+	id: string;
+	local: boolean;
+	loaded: boolean;
+	description: string;
+	contextWindow: number | null;
+	maxOutputTokens: number | null;
+	note?: string;
+}
+
+export interface UsageStatistics {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	totalTokens: number;
+	orchestrationInput: number;
+	orchestrationOutput: number;
+	orchestrationCacheRead: number;
+	premiumRequests: number;
+	cost: number;
+	subagentCost: number;
+}
+
+export interface SessionListEntry {
+	path: string;
+	id: string;
+	cwd: string;
+	firstMessage: string;
+	/** ms since epoch: last conversational message, else file mtime. */
+	modified: number;
+	messageCount: number;
+	title?: string;
+	status?: string;
+}
+
+export interface SessionListResult {
+	sessions: SessionListEntry[];
+	/** The session file this RPC session is on now. */
+	current?: string;
+}
+
+/** `/usage` as data. */
+export interface UsageReportResult {
+	/** Provider usage and limit reports (`UsageReport` without `raw`). */
+	reports: Record<string, unknown>[];
+	stats: UsageStatistics;
+	/** Server clock (ms since epoch) for countdowns to `resetsAt`. */
+	now: number;
+	currentProvider?: string;
+	activeAccount?: unknown;
+}
+
 export interface MessagesPage {
 	messages: AgentMessage[];
 	totalMessages: number;
@@ -1146,6 +1201,15 @@ export interface BtwRecordEvent {
 	record: BtwHistoryRecord;
 }
 
+/** Progress of a swarm run. */
+export interface SwarmEvent {
+	type: "swarm_event";
+	/** A `swarm_run` of this host, or a run of the agent's `swarm` tool. */
+	source: "client" | "tool";
+	/** `kind`: `start` (prompt, selectors, models, budgets), `delta` (selector, delta), `answer` (selector, status, text, error?) or `finish`. */
+	event: Record<string, unknown>;
+}
+
 /** Output of a builtin slash command. */
 export interface CommandOutputEvent {
 	type: "command_output";
@@ -1451,7 +1515,7 @@ export interface HostUriSchemeDefinition {
 }
 
 /** Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`. */
-export type RpcNotification = ReadyEvent | PromptResultEvent | SessionSettledEvent | ExtensionError | ExtensionUiRequest | AvailableCommandsUpdateEvent | SubagentLifecycleEvent | SubagentProgressEvent | SubagentEvent | LivePhaseEvent | LiveLevelsEvent | LiveTranscriptEvent | LiveEndEvent | BtwDeltaEvent | BtwRecordEvent | CommandOutputEvent | SessionInfoUpdateEvent | ConfigUpdateEvent | RpcFrameErrorEvent | RpcAgentEvent;
+export type RpcNotification = ReadyEvent | PromptResultEvent | SessionSettledEvent | ExtensionError | ExtensionUiRequest | AvailableCommandsUpdateEvent | SubagentLifecycleEvent | SubagentProgressEvent | SubagentEvent | LivePhaseEvent | LiveLevelsEvent | LiveTranscriptEvent | LiveEndEvent | BtwDeltaEvent | BtwRecordEvent | CommandOutputEvent | SwarmEvent | SessionInfoUpdateEvent | ConfigUpdateEvent | RpcFrameErrorEvent | RpcAgentEvent;
 
 /** Any frame the server writes to stdout (after reassembling `rpc_chunk` sequences), discriminated by `type`. */
 export type RpcServerFrame = RpcResponse | RpcHostRequest | RpcNotification;
@@ -1627,6 +1691,12 @@ export interface LiveMuteResult {
 export interface SetModelParams {
 	provider: string;
 	modelId: string;
+	/** Session-only switch: saved model roles stay unchanged. */
+	temporary?: boolean;
+}
+
+export interface CycleModelParams {
+	direction?: "forward" | "backward";
 }
 
 export interface GetAvailableModelsResult {
@@ -1675,6 +1745,42 @@ export interface SetAutoRetryParams {
 
 export interface BashParams {
 	command: string;
+}
+
+export interface GetSwarmModelsResult {
+	models: SwarmModel[];
+	preferred?: string;
+}
+
+export interface SwarmRunParams {
+	prompt: string;
+	/** `provider/id` of each model. */
+	selectors: string[];
+	maxTokens?: number;
+	/** Thinking tokens; 0 disables reasoning. */
+	thinkingBudget?: number;
+}
+
+export interface SwarmRunResult {
+	/** Models that started. */
+	selectors: string[];
+}
+
+export interface SwarmAbortResult {
+	aborted: boolean;
+}
+
+export interface ChartTableParams {
+	header: string[];
+	rows: string[][];
+}
+
+export interface ChartTableResult {
+	svg?: string;
+}
+
+export interface ListSessionsParams {
+	scope?: "project" | "all";
 }
 
 export interface ExportHtmlParams {
@@ -1824,7 +1930,7 @@ export interface RpcWireCommands {
 	live_stop: { params: undefined; result: undefined };
 	live_mute: { params: LiveMuteParams; result: LiveMuteResult };
 	set_model: { params: SetModelParams; result: ModelInfo };
-	cycle_model: { params: undefined; result: ModelCycleResult | null };
+	cycle_model: { params: CycleModelParams; result: ModelCycleResult | null };
 	get_available_models: { params: undefined; result: GetAvailableModelsResult };
 	set_thinking_level: { params: SetThinkingLevelParams; result: undefined };
 	cycle_thinking_level: { params: undefined; result: ThinkingLevelCycleResult | null };
@@ -1840,6 +1946,12 @@ export interface RpcWireCommands {
 	bash: { params: BashParams; result: BashResult };
 	abort_bash: { params: undefined; result: undefined };
 	get_session_stats: { params: undefined; result: SessionStats };
+	get_swarm_models: { params: undefined; result: GetSwarmModelsResult };
+	swarm_run: { params: SwarmRunParams; result: SwarmRunResult };
+	swarm_abort: { params: undefined; result: SwarmAbortResult };
+	get_usage_report: { params: undefined; result: UsageReportResult };
+	chart_table: { params: ChartTableParams; result: ChartTableResult };
+	list_sessions: { params: ListSessionsParams; result: SessionListResult };
 	export_html: { params: ExportHtmlParams; result: ExportHtmlResult };
 	switch_session: { params: SwitchSessionParams; result: CancellationResult };
 	branch: { params: BranchParams; result: BranchResult };

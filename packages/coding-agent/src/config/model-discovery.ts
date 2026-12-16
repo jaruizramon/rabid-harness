@@ -631,10 +631,16 @@ export async function discoverLlamaCppModels(
 	const attempt = async (h: Record<string, string>) => {
 		const [payload, metadata] = await Promise.all([
 			withTimeoutSignal(discoveryProbeTimeoutMs(baseUrl, 250, customTimeoutMs), async signal => {
-				const response = await ctx.fetch(modelsUrl, {
+				let response = await ctx.fetch(modelsUrl, {
 					headers: h,
 					signal,
 				});
+				// Routers without the native route (the Rusting Strata build) 404 it but
+				// serve the OpenAI list, which carries the same `meta.n_ctx`.
+				const fallbackUrl = llamaCppOpenAiModelsUrl(baseUrl);
+				if (response.status === 404 && fallbackUrl !== modelsUrl) {
+					response = await ctx.fetch(fallbackUrl, { headers: h, signal });
+				}
 				if (!response.ok) {
 					throw new DiscoveryHttpError(response.status, modelsUrl);
 				}
@@ -699,10 +705,13 @@ export async function discoverLlamaCppModelRuntimeMetadata(
 	const attempt = async (headers: Record<string, string>) => {
 		const [entries, serverMetadata] = await Promise.all([
 			withTimeoutSignal(discoveryProbeTimeoutMs(nativeBaseUrl, 250, customTimeoutMs), async signal => {
-				const response = await ctx.fetch(modelsUrl, {
+				let response = await ctx.fetch(modelsUrl, {
 					headers,
 					signal,
 				});
+				if (response.status === 404) {
+					response = await ctx.fetch(llamaCppOpenAiModelsUrl(nativeBaseUrl), { headers, signal });
+				}
 				if (!response.ok) {
 					return undefined;
 				}
@@ -711,9 +720,9 @@ export async function discoverLlamaCppModelRuntimeMetadata(
 			discoverLlamaCppServerMetadata(ctx, nativeBaseUrl, headers, customTimeoutMs),
 		]);
 		const entry = entries?.find(e => e.id === model.id);
-		// Routers without a native /models route (the Rusting Strata build) 404 the
-		// entry list: fall back to the loaded child's /props, matched by alias so a
-		// sibling child's allocation never patches this model's row.
+		// Routers whose list carries no window for this model fall back to the
+		// loaded child's /props, matched by alias so a sibling child's allocation
+		// never patches this model's row.
 		const served = serverMetadata?.modelAlias === model.id ? serverMetadata?.contextWindow : undefined;
 		if (!entry && served === undefined) {
 			return undefined;
@@ -1234,6 +1243,11 @@ export function normalizeLlamaCppBaseUrl(baseUrl?: string): string {
 // serves `/models` and `/props` but not `/chat/completions`.
 export function ensureLlamaCppV1BaseUrl(baseUrl: string): string {
 	return baseUrl.endsWith("/v1") ? baseUrl : `${baseUrl}/v1`;
+}
+
+/** The OpenAI-compatible `/v1/models` beside a llama.cpp base URL (with or without `/v1`). */
+function llamaCppOpenAiModelsUrl(baseUrl: string): string {
+	return `${toLlamaCppNativeBaseUrl(baseUrl)}/v1/models`;
 }
 
 function toLlamaCppNativeBaseUrl(baseUrl: string): string {

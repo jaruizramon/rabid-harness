@@ -19,6 +19,7 @@ import { prompt } from "@rabid/utils";
 import scene3dDescription from "../prompts/tools/scene3d.md" with { type: "text" };
 import type { ToolSession } from "../sdk";
 import { screenshotHtmlFile } from "./browser/screenshot-html";
+import { runSculta } from "./scene3d-sculta";
 import {
 	type ResolvedStyle,
 	type StyleName,
@@ -41,6 +42,8 @@ const MAX_PARTS = 600;
 const MAX_BLOCKS = 24;
 /** Scene ceiling for a generated city; the model never types these parts. */
 const MAX_CITY_PARTS = 3000;
+/** Triangle budget of one `sculta` call: its meshes ride in every later tool result and the page. */
+const MAX_SCULTA_TRIANGLES = 20_000;
 /** Floor-to-floor used by the city generator: real mid-rise, and the facade pitch follows it. */
 const CITY_STOREY = 3.6;
 /**
@@ -57,7 +60,7 @@ const MAX_CORNICE_OVERHANG = 1.2;
 const ROUND_HOSTS: Record<string, true> = { cylinder: true, frustum: true, cone: true, dome: true, sphere: true };
 
 const Op = type(
-	'"city" | "massing" | "windows" | "cornice" | "door" | "mast" | "carve" | "slice" | "curve" | "building" | "figure" | "part" | "view" | "validate" | "groom" | "reset" | "emit"',
+	'"city" | "massing" | "windows" | "cornice" | "door" | "mast" | "carve" | "slice" | "curve" | "building" | "figure" | "part" | "sculta" | "view" | "validate" | "groom" | "reset" | "emit"',
 );
 const Build = type('"slim" | "regular" | "heavy"');
 const Shape = type(
@@ -242,6 +245,9 @@ const scene3dSchema = type({
 		.atLeastLength(1)
 		.atMostLength(MAX_PARTS)
 		.describe("part: batch of pieces; each entry takes the same fields as a single part"),
+	"code?": type("string").describe(
+		"sculta: Sculta-Pipe script (Z up, metres). Every named part becomes a scene part; `_name` parts stay local",
+	),
 	"preview?": type("boolean").describe(
 		"emit: return three-quarter and aerial screenshots of the written scene (default false)",
 	),
@@ -381,6 +387,7 @@ const OP_FIELDS: Record<string, ReadonlySet<string>> = {
 		"start",
 		"parts",
 	]),
+	sculta: new Set(["op", "tag", "label", "code", "x", "y", "z", "on", "free", "material", "color"]),
 	windows: new Set(["op", "on", "rows", "cols"]),
 	cornice: new Set(["op", "on", "height", "overhang", "material"]),
 	door: new Set(["op", "on", "width", "height", "color"]),
@@ -451,7 +458,17 @@ export interface Scene3DPart {
 		| "icosahedron"
 		| "sign"
 		| "wedge"
-		| "dome";
+		| "dome"
+		| "mesh";
+	/**
+	 * mesh: triangles from the `sculta` op, relative to the part's base centre
+	 * (x, y, z), Y up; w/h/d are their bounds. Flat xyz arrays, CCW indices.
+	 */
+	readonly mesh?: {
+		readonly positions: readonly number[];
+		readonly normals: readonly number[];
+		readonly indices: readonly number[];
+	};
 	readonly topWidth?: number;
 	readonly sides?: number;
 	/** wedge: the side where the ramp is tallest */
@@ -2487,6 +2504,133 @@ function addPart(state: SceneState, params: Scene3DParams): string {
 	);
 }
 
+/**
+ * A Sculta-Pipe script, modelled by the sculta CLI and placed as mesh parts: real
+ * booleans, bevels, threads and lofts that no primitive here can express. The
+ * script's own coordinates only fix the parts relative to each other; the group's
+ * footprint centre lands on x/z (or the host's centre) and its bottom on y (or the
+ * host's top, else the ground).
+ */
+async function addSculpture(state: SceneState, params: Scene3DParams, signal?: AbortSignal): Promise<string> {
+	const tag = params.tag?.trim();
+	if (!tag) throw new Error("tag is required for op=sculta");
+	const code = params.code?.trim();
+	if (!code) throw new Error("code is required for op=sculta: a Sculta-Pipe script such as `body = box(1, 1, 1)`");
+	if (params.free === true && params.on !== undefined) {
+		throw new Error(`"${tag}" is free but names on:"${params.on}"; pick one`);
+	}
+	const host = params.on === undefined ? undefined : byTag(state.parts, params.on);
+	const { meshes, report } = await runSculta(code, signal);
+	if (meshes.length === 0) {
+		throw new Error(
+			"the script exported no part: assign the result to a name (`body = ...`); `_name` parts stay local",
+		);
+	}
+	const triangles = meshes.reduce((sum, mesh) => sum + mesh.indices.length / 3, 0);
+	if (triangles > MAX_SCULTA_TRIANGLES) {
+		throw new Error(
+			`the script made ${triangles} triangles; the budget is ${MAX_SCULTA_TRIANGLES}. Lower segs (cyl/sphere/revolve), subsurf levels or thread turns, or decimate(0.5)`,
+		);
+	}
+	if (state.parts.length + meshes.length > state.limit) {
+		throw new Error(`scene would exceed ${state.limit} parts (the script exports ${meshes.length})`);
+	}
+	const tags = meshes.map(mesh => (meshes.length === 1 ? tag : `${tag}_${mesh.name.replace(/[^A-Za-z0-9_]/g, "_")}`));
+	const clash = tags.find(
+		(candidate, index) => tags.indexOf(candidate) !== index || state.parts.some(part => part.tag === candidate),
+	);
+	if (clash !== undefined) throw new Error(`tag "${clash}" is already used; pass a different tag`);
+
+	const bounds = (positions: Float32Array) => {
+		const lo = [Infinity, Infinity, Infinity];
+		const hi = [-Infinity, -Infinity, -Infinity];
+		for (let i = 0; i < positions.length; i += 3) {
+			for (let k = 0; k < 3; k++) {
+				lo[k] = Math.min(lo[k]!, positions[i + k]!);
+				hi[k] = Math.max(hi[k]!, positions[i + k]!);
+			}
+		}
+		return { lo, hi };
+	};
+	const boxes = meshes.map(mesh => bounds(mesh.positions));
+	const groupLo = [0, 1, 2].map(k => Math.min(...boxes.map(box => box.lo[k]!)));
+	const groupHi = [0, 1, 2].map(k => Math.max(...boxes.map(box => box.hi[k]!)));
+	const px = params.x === undefined ? (host?.x ?? 0) : finite(params.x, "x", 0);
+	const py = params.y === undefined ? (host ? host.y + host.h : 0) : finite(params.y, "y", 0);
+	const pz = params.z === undefined ? (host?.z ?? 0) : finite(params.z, "z", 0);
+	const shift = [px - (groupLo[0]! + groupHi[0]!) / 2, py - groupLo[1]!, pz - (groupLo[2]! + groupHi[2]!) / 2];
+	const label =
+		params.label
+			?.trim()
+			.replace(/[<>\u0000-\u001f]/g, "")
+			.slice(0, 60) || undefined;
+	const color = params.color === undefined ? undefined : normalizeColor(params.color);
+	// the lowest part carries the group: it takes `on`/`free`, every other part is hosted on it
+	const baseIndex = boxes.reduce((best, box, index) => (box.lo[1]! < boxes[best]!.lo[1]! ? index : best), 0);
+	const records = meshes.map((mesh, index): Scene3DPart => {
+		const { lo, hi } = boxes[index]!;
+		const x = (lo[0]! + hi[0]!) / 2 + shift[0]!;
+		const y = lo[1]! + shift[1]!;
+		const z = (lo[2]! + hi[2]!) / 2 + shift[2]!;
+		const origin = [x - shift[0]!, y - shift[1]!, z - shift[2]!];
+		const material =
+			params.material === undefined
+				? mesh.color !== undefined || color !== undefined
+					? "accent"
+					: "stone"
+				: params.material === "stone" && color !== undefined
+					? "accent"
+					: params.material;
+		const partColor = color ?? (params.material === undefined ? mesh.color : undefined);
+		return {
+			tag: tags[index]!,
+			shape: "mesh",
+			x,
+			y,
+			z,
+			w: hi[0]! - lo[0]!,
+			h: hi[1]! - lo[1]!,
+			d: hi[2]! - lo[2]!,
+			material,
+			...(partColor !== undefined ? { color: partColor } : {}),
+			...(label ? { label } : {}),
+			...(index === baseIndex
+				? { ...(host ? { host: host.tag } : {}), ...(params.free === true ? { free: true } : {}) }
+				: { host: tags[baseIndex]! }),
+			mesh: {
+				positions: Array.from(mesh.positions, (value, i) => Number((value - origin[i % 3]!).toFixed(4))),
+				normals: Array.from(mesh.normals, value => Number(value.toFixed(3))),
+				indices: Array.from(mesh.indices),
+			},
+		};
+	});
+	const base = records[baseIndex]!;
+	if (host && !touches(host, base)) {
+		const b = boxOf(base);
+		const hb = boxOf(host);
+		throw new Error(
+			`"${base.tag}" is attached to "${host.tag}" but does not touch it: ` +
+				`its box is x=${b.x0.toFixed(2)}..${b.x1.toFixed(2)} y=${b.y0.toFixed(2)}..${b.y1.toFixed(2)} z=${b.z0.toFixed(2)}..${b.z1.toFixed(2)}; ` +
+				`host is x=${hb.x0.toFixed(2)}..${hb.x1.toFixed(2)} y=${hb.y0.toFixed(2)}..${hb.y1.toFixed(2)} z=${hb.z0.toFixed(2)}..${hb.z1.toFixed(2)}. ` +
+				"Drop the explicit x/y/z and let `on` derive them.",
+		);
+	}
+	state.parts.push(...records);
+	const reportLines = report.split("\n");
+	return [
+		`${tag}: sculta → ${records.length} mesh part${records.length === 1 ? "" : "s"}, ${triangles} triangles`,
+		...records.map(
+			part =>
+				`  ${part.tag}: x=${fmtDim(part.x)} y ${fmtDim(part.y)}..${fmtDim(part.y + part.h)} z=${fmtDim(part.z)} ` +
+				`size ${fmtDim(part.w)}x${fmtDim(part.h)}x${fmtDim(part.d)} ${part.material}${part.color ? ` ${part.color}` : ""}` +
+				(part.host ? ` on ${part.host}` : part.free ? " free" : ""),
+		),
+		"sculta report (Z-up script frame):",
+		...reportLines.slice(0, 40).map(line => `  ${line}`),
+		...(reportLines.length > 40 ? [`  … ${reportLines.length - 40} more lines`] : []),
+	].join("\n");
+}
+
 /* ------------------------------------------------------------------ city ---- */
 
 /** Deterministic PRNG (mulberry32): the same seed must rebuild the same city. */
@@ -3208,6 +3352,7 @@ function partKey(part: Scene3DPart): string {
 		part.topWidth ?? 0,
 		part.sides ?? 0,
 		part.rot?.join(",") ?? "",
+		part.mesh?.indices.length ?? 0,
 	]
 		.map(value => (typeof value === "number" ? value.toFixed(4) : value))
 		.join("|");
@@ -3343,7 +3488,10 @@ function validateScene(parts: readonly Scene3DPart[]): SceneProblem[] {
 		}
 
 		// touching planes z-fight: every added face must stand off or bury
-		const boxed = parts.filter(part => !part.rot && part.shape !== "sphere" && part.shape !== "capsule");
+		// a mesh's bounds are not faces; sculta's own lint reports its contacts
+		const boxed = parts.filter(
+			part => !part.rot && part.shape !== "sphere" && part.shape !== "capsule" && part.shape !== "mesh",
+		);
 		const coplanar: string[] = [];
 		for (let i = 0; i < boxed.length; i++) {
 			const a = boxOf(boxed[i]!);
@@ -4417,6 +4565,15 @@ function html(state: SceneState): string {
 				);
 				break;
 			}
+			case "mesh": {
+				// sculta triangles, local to the base centre like the lathe above
+				const mesh = part.mesh;
+				if (!mesh) throw new Error(`mesh part "${part.tag}" has no triangles`);
+				geometry.push(
+					`(function(){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(${JSON.stringify(mesh.positions)},3));g.setAttribute("normal",new THREE.Float32BufferAttribute(${JSON.stringify(mesh.normals)},3));g.setIndex(${JSON.stringify(mesh.indices)});add(g,${material},${part.x.toFixed(4)},${part.y.toFixed(4)},${part.z.toFixed(4)},null,null);})();`,
+				);
+				break;
+			}
 			default:
 				geometry.push(
 					`add(new THREE.BoxGeometry(${(w - recess * 2).toFixed(3)},${h.toFixed(3)},${(d - recess * 2).toFixed(3)}),${material},${cx},${cy},${cz},null,${rotationArg(part)});`,
@@ -4857,7 +5014,7 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 	readonly approval = "write" as const;
 	readonly label = "Scene3D";
 	readonly summary =
-		"Build a 3D scene (city, buildings, figures) as a Three.js page — groom path-checks levels, cylinder for round shafts, frustum is tapered; deterministic layout and facades";
+		"Build a 3D scene (city, buildings, figures, Sculta CSG parts) as a Three.js page — groom path-checks levels, cylinder for round shafts, frustum is tapered; deterministic layout and facades";
 	readonly description: string;
 	readonly parameters = scene3dSchema;
 	readonly concurrency = "exclusive";
@@ -4871,7 +5028,7 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 	async execute(
 		_toolCallId: string,
 		params: Scene3DParams,
-		_signal?: AbortSignal,
+		signal?: AbortSignal,
 	): Promise<AgentToolResult<Scene3DDetails>> {
 		const state = stateFor(this.session);
 		try {
@@ -4923,6 +5080,16 @@ export class Scene3DTool implements AgentTool<typeof scene3dSchema, Scene3DDetai
 					if (hovering.length > 0) {
 						state.parts = before;
 						throw new Error(`${hoverReport(hovering)}\n(the batch was rolled back)`);
+					}
+					break;
+				}
+				case "sculta": {
+					const before = state.parts.slice();
+					text = await addSculpture(state, params, signal);
+					const hovering = hoveringFree(state.parts, state.parts.slice(before.length));
+					if (hovering.length > 0) {
+						state.parts = before;
+						throw new Error(`${hoverReport(hovering)}\n(the sculpture was not added)`);
 					}
 					break;
 				}

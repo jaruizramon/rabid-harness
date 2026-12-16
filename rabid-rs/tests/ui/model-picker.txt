@@ -1,0 +1,69 @@
+# Model picker ("Switch Model"): open, search, navigate, close and apply.
+wait-text think:
+
+# Open by clicking the model pill.
+click-id model-pill
+wait-text Switch Model
+expect-text Session-only switch
+expect-text current
+expect-text enter use for this session
+expect-text Search models…
+
+# Type to search: the count narrows; a nonsense query shows the empty state.
+type zzzqqxx
+wait-text No models match
+expect-text 0 of
+expect-no-text Search models…
+shot {out}/picker-empty.png
+
+# Esc clears the search first and keeps the picker open...
+key esc
+wait-gone No models match
+expect-text Switch Model
+expect-no-text 0 of
+expect-text models
+# ...a second Esc closes it.
+key esc
+wait-gone Switch Model
+
+# `/model` in the composer opens it too; × closes it.
+type /model
+key enter
+wait-text Switch Model
+expect-input 
+click-id sheet-close
+wait-gone Switch Model
+
+# Alt+M opens it; a click outside the card closes it.
+key alt+m
+wait-text Switch Model
+click 8 900
+wait-gone Switch Model
+
+# Arrow navigation moves the selection (shown in screenshots); Enter on the
+# preselected current model applies it and closes the picker.
+key alt+m
+wait-text Switch Model
+key down
+key down
+key up
+shot {out}/picker-nav.png
+key pageup
+key home
+shot {out}/picker-home.png
+key esc
+wait-gone Switch Model
+
+# The ⋯ menu closes with Esc, the scrim and ×.
+click-id pane-menu
+wait-text Split right
+key esc
+wait-gone Split right
+click-id pane-menu
+wait-text Split right
+click 8 900
+wait-gone Split right
+click-id pane-menu
+wait-text Split right
+click-id sheet-close
+wait-gone Split right

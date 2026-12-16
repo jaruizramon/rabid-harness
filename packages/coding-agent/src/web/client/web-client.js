@@ -1433,7 +1433,10 @@ class Chat {
 		this.widgets = new Map();
 		this.dialogs = new Map();
 		this.attachments = [];
-		this.mode = localStorage.getItem("rabid-send-mode") || "steer";
+		// Plain Enter while the agent works uses this mode; Esc then Enter steers one message (see onKey).
+		this.mode = localStorage.getItem("rabid-send-mode") || "followUp";
+		/** Esc armed a one-shot steer for the message being typed; the next send steers, then this clears. */
+		this.steerArmed = false;
 		this.stick = true;
 		this.shownFrom = 0;
 		this.renderedIds = [];
@@ -1741,6 +1744,7 @@ class Chat {
 		const showStop = busy && !this.exited;
 		this.stopBtn.classList.toggle("hidden", !showStop);
 		this.modeEl.classList.toggle("hidden", !showStop);
+		if (!showStop && this.steerArmed) this.setSteerArmed(false);
 		this.input.disabled = this.exited;
 		this.sendBtn.disabled = this.exited;
 		if (showStop) {
@@ -1751,9 +1755,10 @@ class Chat {
 					["interrupt", "Interrupt"],
 				].map(([id, label]) =>
 					h("button", {
-						class: this.mode === id ? "on" : "",
+						class: (this.steerArmed ? id === "steer" : this.mode === id) ? "on" : "",
 						text: label,
 						onclick: () => {
+							this.setSteerArmed(false);
 							this.mode = id;
 							localStorage.setItem("rabid-send-mode", id);
 							this.drawChrome();
@@ -2359,13 +2364,12 @@ class Chat {
 				this.slashEl.classList.add("hidden");
 				return;
 			}
-			// Escape is the TUI's steer key: whatever is typed goes in mid-stream.
+			// Escape arms a steer for what is being typed; Enter then sends it mid-stream.
+			// Nothing is sent and the turn is not interrupted; a second Escape disarms.
 			if (this.running) {
 				e.preventDefault();
-				this.mode = "steer";
-				localStorage.setItem("rabid-send-mode", "steer");
+				this.setSteerArmed(!this.steerArmed);
 				this.drawChrome();
-				this.submit();
 			}
 		}
 		if (e.key === "Enter" && !e.shiftKey && !isTouch && !e.isComposing) {
@@ -2510,15 +2514,20 @@ class Chat {
 				return;
 			}
 			const busy = this.running || this.state?.isStreaming;
+			const mode = busy && this.steerArmed ? "steer" : this.mode;
+			if (this.steerArmed) {
+				this.setSteerArmed(false);
+				this.drawChrome();
+			}
 			let cmd;
-			if (busy && this.mode === "interrupt")
+			if (busy && mode === "interrupt")
 				cmd = { type: "abort_and_prompt", message: text, images: images.length ? images : undefined };
 			else
 				cmd = {
 					type: "prompt",
 					message: text,
 					images: images.length ? images : undefined,
-					streamingBehavior: busy ? (this.mode === "followUp" ? "followUp" : "steer") : undefined,
+					streamingBehavior: busy ? (mode === "followUp" ? "followUp" : "steer") : undefined,
 				};
 			this.clearInput();
 			this.stick = true;
@@ -2527,6 +2536,12 @@ class Chat {
 			this.input.value = text;
 			toast(error.message, "err", 7000);
 		}
+	}
+
+	setSteerArmed(armed) {
+		this.steerArmed = armed;
+		this.input.classList.toggle("steerarmed", armed);
+		this.input.setAttribute("aria-description", armed ? "Steer armed: Enter sends into the running turn" : "");
 	}
 
 	clearInput() {

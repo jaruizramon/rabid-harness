@@ -1,0 +1,5 @@
+{"current": "/tmp/s/now.jsonl", "sessions": [
+ {"path": "/tmp/s/now.jsonl", "id": "a", "cwd": "/home/x/rabid", "firstMessage": "this conversation", "modified": 1764950000000, "messageCount": 2},
+ {"path": "/tmp/s/hedge.jsonl", "id": "b", "cwd": "/home/x/rabid", "title": "Hedge cap fix", "firstMessage": "fix the hedge cap", "modified": 1764940000000, "messageCount": 41, "status": "interrupted"},
+ {"path": "/tmp/s/three.jsonl", "id": "c", "cwd": "/home/x/rabid", "firstMessage": "it's the three.js scene, and use video vision to test it", "modified": 1764000000000, "messageCount": 12}
+]}
