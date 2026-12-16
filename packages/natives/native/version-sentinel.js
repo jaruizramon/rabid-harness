@@ -13,8 +13,8 @@
  * is diagnosed correctly.
  */
 
-/** Prefix of the stamp slot linked into every addon (`crates/pi-natives/src/lib.rs`). */
-export const VERSION_STAMP_MAGIC = "PI_NATIVES_VERSION_STAMP:";
+/** Prefix of the stamp slot linked into every addon (`crates/rabid-natives/src/lib.rs`). */
+export const VERSION_STAMP_MAGIC = "RABID_NATIVES_VERSION_STAMP:";
 
 /** Total stamp slot size in bytes: magic, version, NUL padding. */
 export const VERSION_STAMP_SIZE = 64;

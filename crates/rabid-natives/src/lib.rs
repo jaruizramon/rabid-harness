@@ -260,19 +260,19 @@ fn create_windows_napi_tokio_runtime() -> Option<tokio::runtime::Runtime> {
 
 /// Size of the post-link version stamp slot, including magic and NUL padding.
 const VERSION_STAMP_LEN: usize = 64;
-/// Length of the `RABID_NATIVES_VERSION_STAMP:` magic prefix.
-const VERSION_STAMP_MAGIC_LEN: usize = 25;
+/// The `RABID_NATIVES_VERSION_STAMP:` magic prefix.
+const VERSION_STAMP_MAGIC: &[u8] = b"RABID_NATIVES_VERSION_STAMP:";
+/// Length of the magic prefix.
+const VERSION_STAMP_MAGIC_LEN: usize = VERSION_STAMP_MAGIC.len();
 
 /// Build the placeholder at compile time so the magic bytes exist exactly once
 /// in the binary (inside [`VERSION_STAMP`]) — a second copy (e.g. a literal
 /// used for comparison) would make the stamp tool's search ambiguous.
 const fn version_stamp_placeholder() -> [u8; VERSION_STAMP_LEN] {
-	let magic = b"RABID_NATIVES_VERSION_STAMP:";
-	assert!(magic.len() == VERSION_STAMP_MAGIC_LEN);
 	let mut out = [0u8; VERSION_STAMP_LEN];
 	let mut i = 0;
-	while i < magic.len() {
-		out[i] = magic[i];
+	while i < VERSION_STAMP_MAGIC_LEN {
+		out[i] = VERSION_STAMP_MAGIC[i];
 		i += 1;
 	}
 	out

@@ -8,9 +8,9 @@ import { type EmbeddedAddon, extractEmbeddedAddons } from "../native/loader-stat
 
 describe("native addon embedding", () => {
 	for (const [label, contents] of [
-		["a longer release stamp that starts with the expected version", `binaryPI_NATIVES_VERSION_STAMP:18.1.10\0\0`],
+		["a longer release stamp that starts with the expected version", `binaryRABID_NATIVES_VERSION_STAMP:18.1.10\0\0`],
 		["a longer legacy sentinel export that starts with the expected version", "binary__piNativesV18_1_10\0"],
-		["an unstamped addon", `binaryPI_NATIVES_VERSION_STAMP:${"\0".repeat(39)}`],
+		["an unstamped addon", `binaryRABID_NATIVES_VERSION_STAMP:${"\0".repeat(36)}`],
 	] as const) {
 		it(`rejects ${label}`, async () => {
 			const nativeDir = await fs.mkdtemp(path.join(os.tmpdir(), "rabid-natives-embed-"));
