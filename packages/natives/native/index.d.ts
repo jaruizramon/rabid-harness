@@ -801,6 +801,15 @@ export declare class VcsRepo {
 }
 
 /**
+ * Release version stamped into this `.node` after linking.
+ *
+ * `None` for an unstamped build. The JS loader compares it against
+ * `package.json#version` so a `.node` from another release fails at load time
+ * with an actionable error instead of a later `<sym> is not a function` crash.
+ */
+export declare function __piNativesBuildVersion(): string | null
+
+/**
  * Install the bounded Tokio runtime napi-rs adopts for async exports and the
  * bounded Rayon global pool used by native parallel iterators.
  *
@@ -833,15 +842,6 @@ export declare function __rabidInstallTokioRuntime(): void
  * with `<natives dir>/grammars`; grammars then load lazily from it.
  */
 export declare function __rabidSetGrammarDir(dir: string): void
-
-/**
- * Release version stamped into this `.node` after linking.
- *
- * `None` for an unstamped build. The JS loader compares it against
- * `package.json#version` so a `.node` from another release fails at load time
- * with an actionable error instead of a later `<sym> is not a function` crash.
- */
-export declare function __piNativesBuildVersion(): string | null
 
 /**
  * Reports whether the on-device model can generate, as an `availability`

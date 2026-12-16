@@ -84,7 +84,7 @@ const steps: Step[] = [
 	{ label: "bun install", cmd: ["bun", "install"] },
 	{ label: "build:native", cmd: ["bun", "run", "build:native", ...passthrough] },
 	{ label: "coding-agent link", cmd: ["bun", "--cwd=packages/coding-agent", "link"] },
-	{ label: "link rabid", cmd: ["sh", "scripts/link-rabid-harness"] },
+	{ label: "link rabid", cmd: ["sh", "scripts/link-rabid.sh"] },
 ];
 
 for (const step of steps) {

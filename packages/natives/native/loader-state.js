@@ -11,7 +11,7 @@ import { bindingsHaveReleaseIdentity, bindingsReleaseVersion, containsVersionSta
  * Native addon loader for `@rabid/natives`.
  *
  * Owns every step between "Node imports `native/index.js`" and "the right
- * `pi_natives.<platform>-<arch>*.node` is required, validated, and returned":
+ * `rabid_natives.<platform>-<arch>*.node` is required, validated, and returned":
  * platform/variant detection, candidate-path resolution, on-disk staging from
  * `node_modules` (Windows update safety), embedded-addon extraction (Bun
  * standalone binaries), release-stamp validation, and the aggregated error
@@ -22,8 +22,8 @@ import { bindingsHaveReleaseIdentity, bindingsReleaseVersion, containsVersionSta
  * `scripts/gen-enums.ts`); everything else lives here so the pure helpers stay
  * unit-testable without triggering the side-effectful module-load path.
  *
- * Background (issue #823): `bun build --compile --define PI_COMPILED=true`
- * substitutes the bare identifier `PI_COMPILED`, NOT `process.env.PI_COMPILED`,
+ * Background (issue #823): `bun build --compile --define RABID_COMPILED=true`
+ * substitutes the bare identifier `RABID_COMPILED`, NOT `process.env.RABID_COMPILED`,
  * so a runtime read of the env var returns `undefined`. Older CommonJS loader
  * code also saw the original build-host absolute path in `__filename`; ESM
  * `import.meta.url` is rewritten to the bunfs URL. The embedded-addon
@@ -41,13 +41,13 @@ const SUPPORTED_PLATFORMS = [
 ];
 
 /**
- * Streaming startup marker, enabled by `PI_DEBUG_STARTUP`. Local copy of the
- * pi-utils helper (this loader cannot depend on pi-utils). Synchronous on
+ * Streaming startup marker, enabled by `RABID_DEBUG_STARTUP`. Local copy of
+ * the utils helper (this loader cannot depend on utils). Synchronous on
  * purpose: extraction/dlopen hangs must still leave the `:start` marker.
  * @param {string} text
  */
 function startupMarker(text) {
-	if (!process.env.PI_DEBUG_STARTUP) return;
+	if (!process.env.RABID_DEBUG_STARTUP) return;
 	try {
 		fs.writeSync(2, `[startup] ${text}\n`);
 	} catch {
@@ -56,8 +56,8 @@ function startupMarker(text) {
 }
 
 function getNativesDir() {
-	// Match pi-utils directory overrides without depending on pi-utils.
-	const override = process.env.PI_NATIVES_DIR?.trim();
+	// Match utils directory overrides without depending on utils.
+	const override = process.env.RABID_NATIVES_DIR?.trim();
 	if (override) {
 		let dir = override;
 		if (dir === "~") dir = os.homedir();
@@ -94,7 +94,7 @@ function resolveLeafPackageDir(platformTag) {
  */
 export function detectCompiledBinary({ embeddedAddon, env, importMetaUrl }) {
 	if (embeddedAddon) return true;
-	if (env && env.PI_COMPILED) return true;
+	if (env && env.RABID_COMPILED) return true;
 	if (typeof importMetaUrl === "string") {
 		if (importMetaUrl.includes("$bunfs")) return true;
 		if (importMetaUrl.includes("~BUN")) return true;
@@ -107,10 +107,10 @@ export function detectCompiledBinary({ embeddedAddon, env, importMetaUrl }) {
  * @returns {string[]}
  */
 export function getAddonFilenames({ tag, arch, variant }) {
-	const defaultFilename = `pi_natives.${tag}.node`;
+	const defaultFilename = `rabid_natives.${tag}.node`;
 	if (arch !== "x64" || !variant) return [defaultFilename];
-	const baselineFilename = `pi_natives.${tag}-baseline.node`;
-	const modernFilename = `pi_natives.${tag}-modern.node`;
+	const baselineFilename = `rabid_natives.${tag}-baseline.node`;
+	const modernFilename = `rabid_natives.${tag}-modern.node`;
 	if (variant === "modern") {
 		return [modernFilename, baselineFilename, defaultFilename];
 	}
@@ -305,7 +305,7 @@ function runCommand(command, args) {
 }
 
 function getVariantOverride() {
-	const value = process.env.PI_NATIVE_VARIANT;
+	const value = process.env.RABID_NATIVE_VARIANT;
 	if (!value) return null;
 	if (value === "modern" || value === "baseline") return value;
 	return null;
@@ -379,7 +379,7 @@ function detectAvx2Support() {
 /**
  * Pure variant-selection helper, exposed for unit tests. Resolution order:
  *
- *   1. `override` (user-facing `PI_NATIVE_VARIANT` env var). Always wins.
+ *   1. `override` (user-facing `RABID_NATIVE_VARIANT` env var). Always wins.
  *   2. The private `__PI_NATIVE_VARIANT_CACHE` env var, populated by the first
  *      context that detected at runtime. Lets child workers / subprocesses
  *      inherit the main thread's verdict instead of re-spawning `sysctl` etc.
@@ -899,6 +899,6 @@ export function loadNative() {
 	}
 	const details = errors.map(error => `- ${error}`).join("\n");
 	throw new Error(
-		`Failed to load pi_natives native addon for ${ctx.addonLabel}.\n\nTried:\n${details}\n\n${buildHelpMessage(ctx)}`,
+		`Failed to load rabid_natives native addon for ${ctx.addonLabel}.\n\nTried:\n${details}\n\n${buildHelpMessage(ctx)}`,
 	);
 }
