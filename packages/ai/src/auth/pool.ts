@@ -31,6 +31,16 @@ function fingerprintOAuthBearer(bearer: string): string {
 /** One stored credential row as cached in memory. */
 export type StoredCredential = { id: number; credential: AuthCredential };
 
+/** Anthropic forbids Claude.ai subscription (OAuth) logins in third-party harnesses; API keys stay allowed. */
+export const CLAUDE_SUBSCRIPTION_BANNED =
+	"Claude.ai subscription logins are disabled in rabid: Anthropic does not allow them in third-party harnesses. Use an Anthropic API key instead.";
+
+/** Set by the rabid CLI entry (inherited by workers and child processes); library callers are unaffected. */
+export const isClaudeSubscriptionBanned = (): boolean => process.env.RABID_BAN_CLAUDE_SUBSCRIPTION === "1";
+
+const isClaudeSubscription = (provider: string, credential: AuthCredential): boolean =>
+	provider === "anthropic" && credential.type === "oauth" && isClaudeSubscriptionBanned();
+
 /** {@link CredentialDisabledEvent} for a torn-down row, carrying the account identity it was signed in as. */
 export function credentialDisabledEvent(
 	provider: string,
@@ -323,7 +333,8 @@ export class CredentialPool implements CredentialsApi {
 	 * @returns Array of stored credentials, empty if none exist
 	 */
 	entries(provider: string): StoredCredential[] {
-		return this.#data.get(provider) ?? [];
+		const entries = this.#data.get(provider) ?? [];
+		return provider === "anthropic" && isClaudeSubscriptionBanned() ? entries.filter(e => !isClaudeSubscription(provider, e.credential)) : entries;
 	}
 
 	/**
@@ -568,6 +579,7 @@ export class CredentialPool implements CredentialsApi {
 	 */
 	async set(provider: string, credential: AuthCredentialEntry): Promise<void> {
 		const normalized = Array.isArray(credential) ? credential : [credential];
+		if (normalized.some(c => isClaudeSubscription(provider, c))) throw new Error(CLAUDE_SUBSCRIPTION_BANNED);
 		const deduped = this.dedupe(provider, normalized);
 		this.#options.policies.validateFor(provider, deduped);
 		const stored = await this.#store.replaceAuthCredentials(provider, deduped);
@@ -608,6 +620,7 @@ export class CredentialPool implements CredentialsApi {
 	}
 
 	async upsertOAuth(provider: string, credential: OAuthCredential): Promise<void> {
+		if (isClaudeSubscription(provider, credential)) throw new Error(CLAUDE_SUBSCRIPTION_BANNED);
 		const prospectiveCredentials = this.dedupe(provider, [
 			...this.#store.listAuthCredentials(provider).map(entry => entry.credential),
 			credential,

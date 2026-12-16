@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Claude.ai subscription logins are disabled: Anthropic does not allow them in third-party harnesses. `/login anthropic` is refused, stored subscription logins are ignored (chat, Claude dictation, usage and reset redeem), and a raw `sk-ant-oat` token is refused at request time. Anthropic API keys keep working. The rabid CLI entry sets `RABID_BAN_CLAUDE_SUBSCRIPTION=1`; `@rabid/ai` used as a library is unaffected.
 - The CAIBI watchdog is now off by default (`caibi.enabled`, toggle with `/caibi [on|off|status]`). While off it sends no correctives, and the CAIBI header label, the `caibi` RPC state field and the web/native chips are hidden.
 - Tool downloads (`sd`, `sg`, `sculta`) copy the extracted binary into the tools dir instead of renaming it. A rename from a tmpfs `/tmp` failed with `EXDEV`, so archive-based downloads never installed.
 - `rabid web`: steering is now `Esc` then `Enter`. `Esc` while the agent works arms a steer for the message being typed (the composer border turns accent and the send-mode control shows Steer) without sending or interrupting; `Enter` sends it mid-stream, and a second `Esc` disarms. Plain `Enter` while busy uses the send mode, whose default is now follow-up. Previously `Esc` sent the message immediately and switched the saved send mode to steer.

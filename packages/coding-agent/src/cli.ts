@@ -56,6 +56,8 @@ try {
 // CLI builds are unaffected. A compiled binary's entry module is by definition
 // the process entry, so the define-folded RABID_COMPILED marker stands in.
 const isProcessEntry = import.meta.main || process.env.RABID_COMPILED === "true";
+// Anthropic forbids Claude.ai subscription logins in third-party harnesses (see @rabid/ai auth/pool).
+if (isProcessEntry) process.env.RABID_BAN_CLAUDE_SUBSCRIPTION = "1";
 
 /**
  * Worker inboxes must attach before this entry module reaches its first await,

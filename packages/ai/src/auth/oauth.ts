@@ -7,7 +7,7 @@ import { providerTypeKey } from "./blocks";
 import type { SessionAffinity } from "./affinity";
 import type { KeyOverrides } from "./cascade";
 import type { AccountPolicies } from "./policy";
-import type { CredentialPool } from "./pool";
+import { CLAUDE_SUBSCRIPTION_BANNED, type CredentialPool, isClaudeSubscriptionBanned } from "./pool";
 import type { OAuthRefresher } from "./refresh";
 import type { CredentialSelector } from "./select";
 import type {
@@ -78,6 +78,7 @@ export class OAuthAccounts implements OAuthApi {
 		if (!def?.login) {
 			throw new AIError.ConfigurationError(`Unknown OAuth provider: ${provider}`);
 		}
+		if ((def.storeCredentialsAs ?? provider) === "anthropic" && isClaudeSubscriptionBanned()) throw new AIError.ConfigurationError(CLAUDE_SUBSCRIPTION_BANNED);
 		const result = await def.login({
 			onAuth: ctrl.onAuth,
 			onProgress: ctrl.onProgress,

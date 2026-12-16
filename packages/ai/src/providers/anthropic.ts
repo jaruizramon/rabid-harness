@@ -18,6 +18,7 @@ import {
 } from "@rabid/utils";
 import { NO_AUTH_SENTINEL } from "../auth-retry";
 import { renderDemotedThinking } from "../dialect/demotion";
+import { CLAUDE_SUBSCRIPTION_BANNED, isClaudeSubscriptionBanned } from "../auth/pool";
 import * as AIError from "../error";
 import { parseToolCallArguments } from "../utils/tool-call-arguments";
 import { waitForRetry } from "../utils/retry-wait";
@@ -405,6 +406,8 @@ const sharedHeaders = {
 };
 
 export function buildAnthropicHeaders(options: AnthropicHeaderOptions): Record<string, string> {
+	// A raw subscription token (e.g. from ANTHROPIC_API_KEY) never reaches the credential pool's ban.
+	if (isClaudeSubscriptionBanned() && isAnthropicOAuthToken(options.apiKey)) throw new Error(CLAUDE_SUBSCRIPTION_BANNED);
 	const oauthToken = options.isOAuth ?? isAnthropicOAuthToken(options.apiKey);
 	const extraBetas = options.extraBetas ?? [];
 	const stream = options.stream ?? false;
