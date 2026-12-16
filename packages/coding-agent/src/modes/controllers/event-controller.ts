@@ -82,7 +82,8 @@ import {
 } from "../settings";
 import { cfgCompaction } from "../../session/context-settings";
 import { cfgReadToolResultPreview, cfgToolsApproval, cfgToolsApprovalMode } from "../../tools/settings";
-import { cfgSpeechEnabled, cfgSpeechMode } from "../../tts/settings";
+import { coilWhine } from "../../tts/coil-whine";
+import { cfgCoilWhine, cfgSpeechEnabled, cfgSpeechMode } from "../../tts/settings";
 
 type AgentSessionEventKind = AgentSessionEvent["type"];
 
@@ -1486,6 +1487,11 @@ export class EventController {
 		this.#ensureWorkingLoaderWhileStreaming();
 		if (!this.#vocalizedMessageUpdates.delete(event)) {
 			this.#vocalizeDelta(event);
+		}
+		if (event.message.role === "assistant") {
+			const kind = event.assistantMessageEvent.type;
+			if (!cfgCoilWhine.get(settings)) coilWhine.stop();
+			else if (kind === "text_delta" || kind === "thinking_delta" || kind === "toolcall_delta") coilWhine.pulse();
 		}
 		if (this.ctx.streamingComponent && event.message.role === "assistant") {
 			const unlockedThinkingVisibility = this.ctx.noteDisplayableThinkingContent(event.message);

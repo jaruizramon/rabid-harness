@@ -50,6 +50,18 @@ export const cfgSpeechEnabled = register({
 	},
 });
 
+export const cfgCoilWhine = register({
+	id: "speech.coilWhine",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "providers",
+		group: "Services",
+		label: "Coil Whine",
+		description: "Play a synthetic GPU coil whine through the speakers while tokens stream",
+	},
+});
+
 export const cfgSpeechMode = register({
 	id: "speech.mode",
 	type: "enum",

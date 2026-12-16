@@ -4,6 +4,8 @@ import type { Settings } from "../config/settings";
 import { cfgCaibiEnabled } from "../rabid/settings";
 import type { AgentSession } from "../session/agent-session";
 import { cfgSttEnabled, cfgSttProvider, STT_PROVIDER_VALUES, type SttProvider } from "../stt/settings";
+import { coilWhine } from "../tts/coil-whine";
+import { cfgCoilWhine } from "../tts/settings";
 import { clearSubmittedText } from "./helpers/draft";
 import { shutdownHandlerTui } from "./builtin-lifecycle";
 import { commandConsumed, errorMessage, usage } from "./helpers/parse";
@@ -21,6 +23,19 @@ function applyCaibiCommand(settings: Settings, args: string): string | undefined
 	return enabled
 		? "CAIBI watchdog on: every 30s it checks for loops and stalls with open todos and slaps the agent back on track."
 		: "CAIBI watchdog off.";
+}
+
+const WHINE_USAGE = "Usage: /whine [on|off|status]";
+
+/** Applies a `/whine` argument (persists `speech.coilWhine`); `undefined` for an unknown one. */
+function applyWhineCommand(settings: Settings, args: string): string | undefined {
+	const arg = args.trim().toLowerCase();
+	if (arg === "status") return `Coil whine is ${cfgCoilWhine.get(settings) ? "on" : "off"}.`;
+	if (arg !== "" && arg !== "toggle" && arg !== "on" && arg !== "off") return undefined;
+	const enabled = arg === "on" || (arg !== "off" && !cfgCoilWhine.get(settings));
+	cfgCoilWhine.set(settings, enabled);
+	if (!enabled) coilWhine.stop();
+	return enabled ? "Coil whine on: the speakers whine while tokens stream." : "Coil whine off.";
 }
 
 const VOICE_USAGE = `Usage: /voice [on|off|status|${STT_PROVIDER_VALUES.join("|")}]`;
@@ -189,6 +204,26 @@ export const BUILTIN_CONTROL_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 		handle: async (command, runtime) => {
 			const output = applyCaibiCommand(runtime.settings, command.args);
 			if (!output) return usage(CAIBI_USAGE, runtime);
+			await runtime.output(output);
+			return commandConsumed();
+		},
+	},
+	{
+		name: "whine",
+		icon: "voice",
+		description: "Toggle the synthetic GPU coil whine played while tokens stream",
+		acpInputHint: "[on|off|status]",
+		subcommands: [
+			{ name: "on", description: "Enable the coil whine" },
+			{ name: "off", description: "Disable the coil whine" },
+			{ name: "status", description: "Show whether the coil whine is on" },
+		],
+		subcommandOptional: true,
+		allowArgs: true,
+		getTuiAutocompleteDescription: runtime => `Whine: ${cfgCoilWhine.get(runtime.ctx.settings) ? "on" : "off"}`,
+		handle: async (command, runtime) => {
+			const output = applyWhineCommand(runtime.settings, command.args);
+			if (!output) return usage(WHINE_USAGE, runtime);
 			await runtime.output(output);
 			return commandConsumed();
 		},
