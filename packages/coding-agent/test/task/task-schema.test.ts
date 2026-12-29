@@ -182,7 +182,8 @@ Custom prompt.`,
 		const planSchema = JSON.stringify(planMode.parameters.toJsonSchema());
 		expect(planSchema).not.toContain('"sourceSession"');
 		expect(planSchema).not.toContain("seance");
-		expect(planSchema).not.toContain('"model"');
+		// `model` is general, not seance-only, so plan mode still advertises it.
+		expect(planSchema).toContain('"model"');
 		expect(planMode.description).not.toContain("seance");
 		expect(planMode.description).not.toContain("Historical consults");
 
@@ -219,7 +220,7 @@ describe("task spawn validation", () => {
 		const text = await executeText({ agent: "scout" });
 		expect(text).toContain("Missing `task`");
 	});
-	it("rejects a model override for an ordinary task after the enabled schema accepts it", async () => {
+	it("accepts a model override for an ordinary task after the enabled schema accepts it", async () => {
 		const schema = getTaskSchema({
 			isolationEnabled: false,
 			batchEnabled: false,
@@ -232,6 +233,17 @@ describe("task spawn validation", () => {
 			model: "anthropic/claude-sonnet-4-5",
 		};
 		expect(schema(params) instanceof type.errors).toBe(false);
-		expect(await executeText(params, [bundledSeance])).toContain("`model` is only accepted for the `seance` agent.");
+		// `scout` is not discovered here, so validation must pass the model gate
+		// and fail later on the unknown agent instead.
+		expect(await executeText(params, [bundledSeance])).toContain('Unknown agent "scout"');
+	});
+
+	it("rejects an invalid model selector and sourceSession for an ordinary task", async () => {
+		const base = { agent: "scout", task: "Map the auth module.", solutionSpace: "focused inspection" };
+		expect(await executeText({ ...base, model: "" }, [bundledSeance])).toContain("invalid `model` selector");
+		expect(await executeText({ ...base, model: [] }, [bundledSeance])).toContain("invalid `model` selector");
+		expect(await executeText({ ...base, sourceSession: "abc" }, [bundledSeance])).toContain(
+			"`sourceSession` is only accepted for the `seance` agent.",
+		);
 	});
 });

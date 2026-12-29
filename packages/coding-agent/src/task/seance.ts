@@ -161,27 +161,13 @@ export const seanceTaskSchemaFields = {
 	"sourceSession?": type("string"),
 	"model?": modelSelectorInputSchema,
 };
+/** `model` is accepted on any task agent; only `sourceSession` is seance-only. */
+export const taskModelSchemaFields = {
+	"model?": modelSelectorInputSchema,
+};
 export const seanceTaskGuidance = seanceTaskGuidanceTemplate;
 
-function validateSeanceFields(
-	item: TaskItem | TaskParams,
-	agent: string,
-	label: string,
-	seanceAdvertised: boolean,
-): string | undefined {
-	if (agent !== SEANCE_AGENT_NAME) {
-		if (item.sourceSession !== undefined)
-			return `\`sourceSession\` is only accepted for the \`${SEANCE_AGENT_NAME}\` agent.`;
-		if (item.model !== undefined) return `\`model\` is only accepted for the \`${SEANCE_AGENT_NAME}\` agent.`;
-		return undefined;
-	}
-	// Hidden bundled seance (plan mode, policy) is rejected at spawn; a custom shadow is an ordinary agent.
-	if (!seanceAdvertised) return undefined;
-	if (typeof item.sourceSession !== "string" || item.sourceSession.trim().length === 0) {
-		return `${label} selects the \`${SEANCE_AGENT_NAME}\` agent and requires a non-empty \`sourceSession\`.`;
-	}
-	if ("tools" in item && item.tools?.length)
-		return `${label} cannot pass custom tools to the read-only \`${SEANCE_AGENT_NAME}\` agent.`;
+function validateModelSelector(item: TaskItem | TaskParams, label: string): string | undefined {
 	const model: unknown = item.model;
 	if (
 		model !== undefined &&
@@ -197,6 +183,27 @@ function validateSeanceFields(
 	return undefined;
 }
 
+function validateSeanceFields(
+	item: TaskItem | TaskParams,
+	agent: string,
+	label: string,
+	seanceAdvertised: boolean,
+): string | undefined {
+	if (agent !== SEANCE_AGENT_NAME) {
+		if (item.sourceSession !== undefined)
+			return `\`sourceSession\` is only accepted for the \`${SEANCE_AGENT_NAME}\` agent.`;
+		return validateModelSelector(item, label);
+	}
+	// Hidden bundled seance (plan mode, policy) is rejected at spawn; a custom shadow is an ordinary agent.
+	if (!seanceAdvertised) return undefined;
+	if (typeof item.sourceSession !== "string" || item.sourceSession.trim().length === 0) {
+		return `${label} selects the \`${SEANCE_AGENT_NAME}\` agent and requires a non-empty \`sourceSession\`.`;
+	}
+	if ("tools" in item && item.tools?.length)
+		return `${label} cannot pass custom tools to the read-only \`${SEANCE_AGENT_NAME}\` agent.`;
+	return validateModelSelector(item, label);
+}
+
 export function validateSeanceParams(context: {
 	params: TaskParams;
 	batchEnabled: boolean;
@@ -205,9 +212,10 @@ export function validateSeanceParams(context: {
 }): string | undefined {
 	const { params, batchEnabled, defaultAgent, seanceAdvertised } = context;
 	if (batchEnabled && params.tasks !== undefined) {
-		if (params.sourceSession !== undefined || params.model !== undefined) {
-			return `Put \`sourceSession\` and \`model\` on the individual \`${SEANCE_AGENT_NAME}\` item inside \`tasks[]\`.`;
-		}
+		if (params.sourceSession !== undefined)
+			return `Put \`sourceSession\` on the individual \`${SEANCE_AGENT_NAME}\` item inside \`tasks[]\`.`;
+		if (params.model !== undefined)
+			return `Put \`model\` on the individual items inside \`tasks[]\`.`;
 		for (let index = 0; index < params.tasks.length; index++) {
 			const item = params.tasks[index]!;
 			const label = `Task ${index + 1}${item.name ? ` (\`${item.name}\`)` : ""}`;
