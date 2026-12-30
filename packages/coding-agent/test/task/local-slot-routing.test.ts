@@ -36,6 +36,7 @@ interface Gpu {
 
 let gpu0: Gpu | undefined;
 let gpu1: Gpu | undefined;
+let gpu0Port: number;
 let models: Model<Api>[];
 let refreshed: string[];
 let onRefresh: () => void;
@@ -68,6 +69,7 @@ beforeEach(() => {
 	engine1 = Bun.serve({ port: 0, fetch: () => Response.json({ data: [] }) });
 	muse = model("llama-rabid", "muse", `http://127.0.0.1:${engine0.port}/v1`);
 	qwen = model("llama-gpu1", "qwen", `http://127.0.0.1:${engine1.port}/v1`);
+	gpu0Port = engine0.port!;
 	models = [muse, qwen, hosted];
 	refreshed = [];
 	onRefresh = () => {};
@@ -76,7 +78,7 @@ beforeEach(() => {
 		port: 0,
 		fetch(request) {
 			const { pathname } = new URL(request.url);
-			if (pathname === "/api/state" && gpu0) return state(gpu0, 0, engine0.port!);
+			if (pathname === "/api/state" && gpu0) return state(gpu0, 0, gpu0Port);
 			if (pathname === "/gpu1/api/state" && gpu1) return state(gpu1, 1, engine1.port!);
 			return Response.json({ ok: false }, { status: 502 });
 		},
@@ -192,14 +194,37 @@ describe("routeToLocalSlot", () => {
 		expect((await route())?.pattern).toBe(MUSE);
 	});
 
-	it("treats the manager's host as the rig when it is another machine", async () => {
-		process.env.RABID_LLAMA_MANAGER = `http://rig.test:${manager.port}`;
-		const realFetch = globalThis.fetch;
-		vi.spyOn(globalThis, "fetch").mockImplementation(((input: string | URL | Request, init?: RequestInit) =>
-			realFetch(String(input).replace("rig.test", "127.0.0.1"), init)) as typeof fetch);
-		const remoteMuse = model("z390", "muse", `http://rig.test:${engine0.port}/v1`);
-		models = [remoteMuse, model("z390-gpu1", "qwen", `http://rig.test:${engine1.port}/v1`)];
-		expect((await route({ patterns: ["z390/muse"], mainModel: remoteMuse }))?.pattern).toBe("z390-gpu1/qwen");
+	describe("from another machine", () => {
+		let listed: string[];
+		let door: ReturnType<typeof Bun.serve>;
+		let remoteMuse: Model<Api>;
+
+		beforeEach(() => {
+			listed = ["muse", "qwen"];
+			door = Bun.serve({ port: 0, fetch: () => Response.json({ data: listed.map(id => ({ id })) }) });
+			process.env.RABID_LLAMA_MANAGER = `http://rig.test:${manager.port}`;
+			const realFetch = globalThis.fetch;
+			vi.spyOn(globalThis, "fetch").mockImplementation(((input: string | URL | Request, init?: RequestInit) =>
+				realFetch(String(input).replace("rig.test", "127.0.0.1"), init)) as typeof fetch);
+			const baseUrl = `http://rig.test:${door.port}/v1`;
+			remoteMuse = model("z390", "muse", baseUrl);
+			// The GPU 1 entry copied from the rig points at this machine, where nothing listens.
+			models = [remoteMuse, model("z390", "qwen", baseUrl), qwen];
+			gpu0Port = door.port!;
+		});
+
+		afterEach(() => door.stop(true));
+
+		it("reaches the second GPU through the rig's one address", async () => {
+			await engine1.stop(true);
+			expect((await route({ patterns: ["z390/muse"], mainModel: remoteMuse }))?.pattern).toBe("z390/qwen");
+		});
+
+		it("does not use a front door that does not list the model", async () => {
+			await engine1.stop(true);
+			listed = ["muse"];
+			expect(await route({ patterns: ["z390/muse"], mainModel: remoteMuse })).toBeUndefined();
+		});
 	});
 
 	it("leaves the spawn alone when there is nothing to route", async () => {

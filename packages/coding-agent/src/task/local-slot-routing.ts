@@ -76,16 +76,19 @@ const REACH_TIMEOUT_MS = 2_000;
 const assigned = new Map<number, number>();
 const waiters = new Set<() => void>();
 
-/** The port a model is served on when its server is on this machine or the manager's; undefined elsewhere. */
-function rigPort(model: Model<Api>): number | undefined {
+interface RigAddress {
+	readonly port: number;
+	/** The manager's host is another machine: its proxy serves every GPU on one address, by model name. */
+	readonly frontDoor: boolean;
+}
+
+/** Where a model is served when its server is on this machine or the manager's; undefined elsewhere. */
+function rigAddress(model: Model<Api>): RigAddress | undefined {
 	try {
 		const url = new URL(model.baseUrl);
-		const onRig =
-			url.hostname === "localhost" ||
-			url.hostname === "[::1]" ||
-			url.hostname.startsWith("127.") ||
-			url.hostname === new URL(managerUrl()).hostname;
-		return onRig ? Number(url.port || (url.protocol === "https:" ? 443 : 80)) : undefined;
+		const loopback = url.hostname === "localhost" || url.hostname === "[::1]" || url.hostname.startsWith("127.");
+		if (!loopback && url.hostname !== new URL(managerUrl()).hostname) return undefined;
+		return { port: Number(url.port || (url.protocol === "https:" ? 443 : 80)), frontDoor: !loopback };
 	} catch {
 		return undefined;
 	}
@@ -114,46 +117,64 @@ function readGpus(states: readonly LlamaManagerState[]): LocalGpu[] {
 /** Whether requests for `model` reach `gpu`. Local providers may go through the primary GPU's front door on another port. */
 function servedBy(model: Model<Api>, gpu: LocalGpu, primary: boolean): boolean {
 	if (model.id !== gpu.modelId) return false;
-	const port = rigPort(model);
-	return port === gpu.port || (primary && port !== undefined && LOCAL_PROVIDERS.includes(model.provider));
+	const address = rigAddress(model);
+	if (!address) return false;
+	return address.port === gpu.port || address.frontDoor || (primary && LOCAL_PROVIDERS.includes(model.provider));
 }
 
 /** Whether requests for `model` go to the rig, even if no GPU serves that model now. */
 function addressesRig(model: Model<Api>, gpus: readonly LocalGpu[]): boolean {
-	const port = rigPort(model);
-	return port !== undefined && (LOCAL_PROVIDERS.includes(model.provider) || gpus.some(gpu => gpu.port === port));
+	const address = rigAddress(model);
+	if (!address) return false;
+	return LOCAL_PROVIDERS.includes(model.provider) || gpus.some(gpu => gpu.port === address.port);
 }
 
-/** Whether this machine can reach the engine: a remote rig may publish only one of its GPUs. */
+/**
+ * Whether `model` answers at its address. A remote front door must also list
+ * it: one that does not route by name would answer with another GPU's model.
+ */
 async function reachable(model: Model<Api>, signal: AbortSignal | undefined): Promise<boolean> {
 	const timeout = AbortSignal.timeout(REACH_TIMEOUT_MS);
 	try {
 		const response = await fetch(`${model.baseUrl.replace(/\/+$/, "")}/models`, {
 			signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 		});
-		await response.body?.cancel();
-		return response.ok;
+		if (!response.ok || !rigAddress(model)?.frontDoor) {
+			await response.body?.cancel();
+			return response.ok;
+		}
+		const listing = (await response.json()) as { data?: Array<{ id?: string }> };
+		return listing.data?.some(entry => entry.id === model.id) === true;
 	} catch {
 		signal?.throwIfAborted();
 		return false;
 	}
 }
 
-/** The registry entry for what `gpu` serves; rediscovers its provider when the model was swapped since startup. */
+/**
+ * A reachable registry entry for what `gpu` serves, the wanted model first.
+ * Rediscovers the GPU's provider when its model was swapped since startup.
+ */
 async function findModel(
 	gpu: LocalGpu,
 	primary: boolean,
 	preferred: Model<Api>,
 	registry: ModelRegistry,
+	signal: AbortSignal | undefined,
 ): Promise<Model<Api> | undefined> {
-	if (servedBy(preferred, gpu, primary)) return preferred;
-	const lookup = () => {
-		const served = registry.getAvailable().filter(model => servedBy(model, gpu, primary));
-		return served.find(model => rigPort(model) === gpu.port) ?? served[0];
+	const lookup = async () => {
+		const rank = (model: Model<Api>) => (model === preferred ? 0 : rigAddress(model)?.port === gpu.port ? 1 : 2);
+		const served = [preferred, ...registry.getAvailable().filter(model => model !== preferred)]
+			.filter(model => servedBy(model, gpu, primary))
+			.sort((left, right) => rank(left) - rank(right));
+		for (const model of served) if (await reachable(model, signal)) return model;
+		return undefined;
 	};
-	const known = lookup();
+	const known = await lookup();
 	if (known) return known;
-	const provider = registry.getAvailable().find(model => rigPort(model) === gpu.port)?.provider;
+	const available = registry.getAvailable();
+	if (available.some(model => servedBy(model, gpu, primary))) return undefined;
+	const provider = available.find(model => rigAddress(model)?.port === gpu.port)?.provider;
 	if (!provider) return undefined;
 	await registry.refreshDiscoverableProviders([provider], "online");
 	return lookup();
@@ -193,7 +214,7 @@ export async function routeToLocalSlot(request: LocalSlotRouteRequest): Promise<
 	const { registry, settings, signal } = request;
 	const wanted = resolveModelOverride([...request.patterns], registry, settings);
 	const preferred = wanted.model;
-	if (!preferred || rigPort(preferred) === undefined) return undefined;
+	if (!preferred || !rigAddress(preferred)) return undefined;
 
 	while (true) {
 		signal?.throwIfAborted();
@@ -204,8 +225,8 @@ export async function routeToLocalSlot(request: LocalSlotRouteRequest): Promise<
 			if (!addressesRig(preferred, gpus)) return undefined;
 			for (const [position, gpu] of gpus.entries()) {
 				const primary = position === 0;
-				const model = await findModel(gpu, primary, preferred, registry);
-				if (!model || !(await reachable(model, signal))) continue;
+				const model = await findModel(gpu, primary, preferred, registry, signal);
+				if (!model) continue;
 				const holdsMain = request.mainModel !== undefined && servedBy(request.mainModel, gpu, primary);
 				candidates.push({ gpu, model, capacity: gpu.slots - (holdsMain ? 1 : 0) });
 			}
