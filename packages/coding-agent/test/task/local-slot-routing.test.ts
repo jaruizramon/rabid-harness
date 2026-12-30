@@ -21,8 +21,8 @@ function model(provider: string, id: string, baseUrl: string): Model<Api> {
 	return { provider, id, name: id, api: "openai-completions", baseUrl, reasoning: true } as unknown as Model<Api>;
 }
 
-const muse = model("llama-rabid", "muse", "http://127.0.0.1:8080/v1");
-const qwen = model("llama-gpu1", "qwen", "http://127.0.0.1:8113/v1");
+let muse: Model<Api>;
+let qwen: Model<Api>;
 const hosted = model("deepseek", "flash", "https://api.deepseek.com/v1");
 
 interface Gpu {
@@ -40,6 +40,8 @@ let models: Model<Api>[];
 let refreshed: string[];
 let onRefresh: () => void;
 let manager: ReturnType<typeof Bun.serve>;
+let engine0: ReturnType<typeof Bun.serve>;
+let engine1: ReturnType<typeof Bun.serve>;
 let previousManager: string | undefined;
 let routes: LocalSlotRoute[];
 
@@ -62,6 +64,10 @@ function state(gpu: Gpu, index: number, port: number) {
 beforeEach(() => {
 	gpu0 = { id: "muse", slots: 1 };
 	gpu1 = { id: "qwen", slots: 4, busy: 0, queued: 0 };
+	engine0 = Bun.serve({ port: 0, fetch: () => Response.json({ data: [] }) });
+	engine1 = Bun.serve({ port: 0, fetch: () => Response.json({ data: [] }) });
+	muse = model("llama-rabid", "muse", `http://127.0.0.1:${engine0.port}/v1`);
+	qwen = model("llama-gpu1", "qwen", `http://127.0.0.1:${engine1.port}/v1`);
 	models = [muse, qwen, hosted];
 	refreshed = [];
 	onRefresh = () => {};
@@ -70,8 +76,8 @@ beforeEach(() => {
 		port: 0,
 		fetch(request) {
 			const { pathname } = new URL(request.url);
-			if (pathname === "/api/state" && gpu0) return state(gpu0, 0, 8080);
-			if (pathname === "/gpu1/api/state" && gpu1) return state(gpu1, 1, 8113);
+			if (pathname === "/api/state" && gpu0) return state(gpu0, 0, engine0.port!);
+			if (pathname === "/gpu1/api/state" && gpu1) return state(gpu1, 1, engine1.port!);
 			return Response.json({ ok: false }, { status: 502 });
 		},
 	});
@@ -83,7 +89,7 @@ afterEach(async () => {
 	for (const route of routes) route.release();
 	if (previousManager === undefined) delete process.env.RABID_LLAMA_MANAGER;
 	else process.env.RABID_LLAMA_MANAGER = previousManager;
-	await manager.stop(true);
+	await Promise.all([manager.stop(true), engine0.stop(true), engine1.stop(true)]);
 	vi.restoreAllMocks();
 });
 
@@ -158,7 +164,7 @@ describe("routeToLocalSlot", () => {
 	it("rediscovers a GPU's provider when its model was swapped", async () => {
 		gpu1 = { id: "qwen-new", slots: 4 };
 		onRefresh = () => {
-			models = [...models, model("llama-gpu1", "qwen-new", "http://127.0.0.1:8113/v1")];
+			models = [...models, model("llama-gpu1", "qwen-new", `http://127.0.0.1:${engine1.port}/v1`)];
 		};
 		expect((await route())?.pattern).toBe("llama-gpu1/qwen-new");
 		expect(refreshed).toEqual(["llama-gpu1"]);
@@ -168,11 +174,37 @@ describe("routeToLocalSlot", () => {
 		expect((await route({ patterns: [`${MUSE}:high`] }))?.pattern).toBe(`${QWEN}:high`);
 	});
 
+	it("keeps a chosen model on its GPU while that has a slot, then moves it", async () => {
+		gpu0 = { id: "muse", slots: 2 };
+		expect((await route({ pinned: true }))?.pattern).toBe(MUSE);
+		expect((await route({ pinned: true }))?.pattern).toBe(QWEN);
+	});
+
+	it("moves a chosen model that no GPU serves to one that is loaded", async () => {
+		// Same address as the main session's engine, which would answer as Muse.
+		models.push(model("llama-rabid", "not-loaded", muse.baseUrl));
+		expect((await route({ patterns: ["llama-rabid/not-loaded"], pinned: true }))?.pattern).toBe(QWEN);
+	});
+
+	it("skips a GPU whose engine this machine cannot reach", async () => {
+		gpu0 = { id: "muse", slots: 2 };
+		await engine1.stop(true);
+		expect((await route())?.pattern).toBe(MUSE);
+	});
+
+	it("treats the manager's host as the rig when it is another machine", async () => {
+		process.env.RABID_LLAMA_MANAGER = `http://rig.test:${manager.port}`;
+		const realFetch = globalThis.fetch;
+		vi.spyOn(globalThis, "fetch").mockImplementation(((input: string | URL | Request, init?: RequestInit) =>
+			realFetch(String(input).replace("rig.test", "127.0.0.1"), init)) as typeof fetch);
+		const remoteMuse = model("z390", "muse", `http://rig.test:${engine0.port}/v1`);
+		models = [remoteMuse, model("z390-gpu1", "qwen", `http://rig.test:${engine1.port}/v1`)];
+		expect((await route({ patterns: ["z390/muse"], mainModel: remoteMuse }))?.pattern).toBe("z390-gpu1/qwen");
+	});
+
 	it("leaves the spawn alone when there is nothing to route", async () => {
 		expect(await route({ patterns: ["deepseek/flash"], mainModel: hosted })).toBeUndefined();
 		gpu1 = undefined;
-		expect(await route()).toBeUndefined();
-		gpu0 = { id: "something-else", slots: 4 };
 		expect(await route()).toBeUndefined();
 		gpu0 = undefined;
 		expect(await route()).toBeUndefined();
@@ -228,14 +260,16 @@ describe("runStructuredSubagent local slot routing", () => {
 		}
 	});
 
-	it("respects an explicit model, an agent override, a task role, and the off switch", async () => {
-		expect((await spawn({ model: MUSE })).modelOverride).toEqual([MUSE]);
-		for (const settings of [
-			{ "task.agentModelOverrides": { worker: MUSE } },
-			{ modelRoles: { task: MUSE } },
-			{ "task.localSlotRouting": false },
-		]) {
-			expect((await spawn({ settings })).modelOverride).toEqual([MUSE]);
-		}
+	it("enforces the slot limit on an explicit model, an agent override and a task role", async () => {
+		expect((await spawn({ model: MUSE })).modelOverride).toEqual([QWEN]);
+		expect((await spawn({ settings: { "task.agentModelOverrides": { worker: MUSE } } })).modelOverride).toEqual([
+			QWEN,
+		]);
+		expect((await spawn({ settings: { modelRoles: { task: MUSE } } })).modelOverride).toEqual([QWEN]);
+	});
+
+	it("leaves hosted models and the off switch alone", async () => {
+		expect((await spawn({ model: "deepseek/flash" })).modelOverride).toEqual(["deepseek/flash"]);
+		expect((await spawn({ settings: { "task.localSlotRouting": false } })).modelOverride).toEqual([MUSE]);
 	});
 });

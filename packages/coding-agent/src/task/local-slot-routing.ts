@@ -3,9 +3,12 @@
  *
  * A subagent without a model of its own inherits the session model, so every
  * child of a local session used to queue on the one GPU serving that model
- * while another GPU sat idle. Before such a spawn, this asks the llama manager
- * what each GPU serves and places the child on the one with the most free
- * slots.
+ * while another GPU sat idle. Naming a model did not help when it was not
+ * loaded: a single-model engine answers any model name with the one it has.
+ * Before a spawn on a rig model, this asks the llama manager what each GPU
+ * serves and gives the child a slot that exists. An inherited model goes to the
+ * GPU with the most free slots; a chosen one stays on its GPU while that has a
+ * slot and moves otherwise.
  *
  * A placement is held for the child's whole run, not per request: a child
  * between two turns looks idle to the engine, and spawns made in one batch all
@@ -23,6 +26,7 @@ import {
 	activeModel,
 	fetchLocalGpuStates,
 	LOCAL_PROVIDERS,
+	managerUrl,
 	type LlamaManagerState,
 	localSlotSummary,
 } from "../rabid/llama-manager";
@@ -45,8 +49,10 @@ interface Candidate {
 }
 
 export interface LocalSlotRouteRequest {
-	/** Patterns the child would inherit from its session. */
+	/** Patterns the child would run on. */
 	readonly patterns: readonly string[];
+	/** The model was chosen for this child, not inherited: keep it while its GPU has a slot. */
+	readonly pinned?: boolean;
 	/** The main session's model, whose slot is kept free. */
 	readonly mainModel: Model<Api> | undefined;
 	readonly registry: ModelRegistry;
@@ -64,15 +70,22 @@ export interface LocalSlotRoute {
 	release(): void;
 }
 
+const REACH_TIMEOUT_MS = 2_000;
+
 /** Running children by engine port. */
 const assigned = new Map<number, number>();
 const waiters = new Set<() => void>();
 
-function loopbackPort(model: Model<Api>): number | undefined {
+/** The port a model is served on when its server is on this machine or the manager's; undefined elsewhere. */
+function rigPort(model: Model<Api>): number | undefined {
 	try {
 		const url = new URL(model.baseUrl);
-		const loopback = url.hostname === "localhost" || url.hostname === "[::1]" || url.hostname.startsWith("127.");
-		return loopback ? Number(url.port || (url.protocol === "https:" ? 443 : 80)) : undefined;
+		const onRig =
+			url.hostname === "localhost" ||
+			url.hostname === "[::1]" ||
+			url.hostname.startsWith("127.") ||
+			url.hostname === new URL(managerUrl()).hostname;
+		return onRig ? Number(url.port || (url.protocol === "https:" ? 443 : 80)) : undefined;
 	} catch {
 		return undefined;
 	}
@@ -101,8 +114,29 @@ function readGpus(states: readonly LlamaManagerState[]): LocalGpu[] {
 /** Whether requests for `model` reach `gpu`. Local providers may go through the primary GPU's front door on another port. */
 function servedBy(model: Model<Api>, gpu: LocalGpu, primary: boolean): boolean {
 	if (model.id !== gpu.modelId) return false;
-	const port = loopbackPort(model);
+	const port = rigPort(model);
 	return port === gpu.port || (primary && port !== undefined && LOCAL_PROVIDERS.includes(model.provider));
+}
+
+/** Whether requests for `model` go to the rig, even if no GPU serves that model now. */
+function addressesRig(model: Model<Api>, gpus: readonly LocalGpu[]): boolean {
+	const port = rigPort(model);
+	return port !== undefined && (LOCAL_PROVIDERS.includes(model.provider) || gpus.some(gpu => gpu.port === port));
+}
+
+/** Whether this machine can reach the engine: a remote rig may publish only one of its GPUs. */
+async function reachable(model: Model<Api>, signal: AbortSignal | undefined): Promise<boolean> {
+	const timeout = AbortSignal.timeout(REACH_TIMEOUT_MS);
+	try {
+		const response = await fetch(`${model.baseUrl.replace(/\/+$/, "")}/models`, {
+			signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+		});
+		await response.body?.cancel();
+		return response.ok;
+	} catch {
+		signal?.throwIfAborted();
+		return false;
+	}
 }
 
 /** The registry entry for what `gpu` serves; rediscovers its provider when the model was swapped since startup. */
@@ -115,11 +149,11 @@ async function findModel(
 	if (servedBy(preferred, gpu, primary)) return preferred;
 	const lookup = () => {
 		const served = registry.getAvailable().filter(model => servedBy(model, gpu, primary));
-		return served.find(model => loopbackPort(model) === gpu.port) ?? served[0];
+		return served.find(model => rigPort(model) === gpu.port) ?? served[0];
 	};
 	const known = lookup();
 	if (known) return known;
-	const provider = registry.getAvailable().find(model => loopbackPort(model) === gpu.port)?.provider;
+	const provider = registry.getAvailable().find(model => rigPort(model) === gpu.port)?.provider;
 	if (!provider) return undefined;
 	await registry.refreshDiscoverableProviders([provider], "online");
 	return lookup();
@@ -151,15 +185,15 @@ function nextRelease(signal: AbortSignal | undefined): Promise<void> {
 }
 
 /**
- * Place one inherited-model subagent. Returns undefined, leaving the spawn as
- * it was, when the inherited model is not served by the rig, the manager does
- * not answer, or no GPU has a slot to offer besides the main session's.
+ * Place one subagent. Returns undefined, leaving the spawn as it was, when its
+ * model does not run on the rig, the manager does not answer, or no reachable
+ * GPU has a slot to offer besides the main session's.
  */
 export async function routeToLocalSlot(request: LocalSlotRouteRequest): Promise<LocalSlotRoute | undefined> {
 	const { registry, settings, signal } = request;
-	const inherited = resolveModelOverride([...request.patterns], registry, settings);
-	const preferred = inherited.model;
-	if (!preferred || loopbackPort(preferred) === undefined) return undefined;
+	const wanted = resolveModelOverride([...request.patterns], registry, settings);
+	const preferred = wanted.model;
+	if (!preferred || rigPort(preferred) === undefined) return undefined;
 
 	while (true) {
 		signal?.throwIfAborted();
@@ -167,11 +201,11 @@ export async function routeToLocalSlot(request: LocalSlotRouteRequest): Promise<
 		try {
 			const gpus = readGpus(await fetchLocalGpuStates(signal));
 			// Another loopback server (LM Studio, Ollama) is not the rig's to place.
-			if (!gpus.some((gpu, position) => servedBy(preferred, gpu, position === 0))) return undefined;
+			if (!addressesRig(preferred, gpus)) return undefined;
 			for (const [position, gpu] of gpus.entries()) {
 				const primary = position === 0;
 				const model = await findModel(gpu, primary, preferred, registry);
-				if (!model) continue;
+				if (!model || !(await reachable(model, signal))) continue;
 				const holdsMain = request.mainModel !== undefined && servedBy(request.mainModel, gpu, primary);
 				candidates.push({ gpu, model, capacity: gpu.slots - (holdsMain ? 1 : 0) });
 			}
@@ -190,11 +224,14 @@ export async function routeToLocalSlot(request: LocalSlotRouteRequest): Promise<
 			continue;
 		}
 		const free = ({ gpu, capacity }: Candidate) => capacity - Math.max(assigned.get(gpu.port) ?? 0, gpu.load);
-		const best = (open.length > 0 ? open : usable).reduce((left, right) => {
-			const difference = free(right) - free(left);
-			return difference > 0 || (difference === 0 && right.model === preferred) ? right : left;
-		});
-		const level = inherited.explicitThinkingLevel && inherited.thinkingLevel ? `:${inherited.thinkingLevel}` : "";
+		const chosen = request.pinned ? open.find(candidate => candidate.model === preferred) : undefined;
+		const best =
+			chosen ??
+			(open.length > 0 ? open : usable).reduce((left, right) => {
+				const difference = free(right) - free(left);
+				return difference > 0 || (difference === 0 && right.model === preferred) ? right : left;
+			});
+		const level = wanted.explicitThinkingLevel && wanted.thinkingLevel ? `:${wanted.thinkingLevel}` : "";
 		return {
 			pattern: `${best.model.provider}/${best.model.id}${level}`,
 			note: `GPU ${best.gpu.index}: ${Math.max(0, free(best))} of ${best.gpu.slots} slots free`,

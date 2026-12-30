@@ -833,23 +833,25 @@ function describeSalvagedWork(result: SingleResult): string {
 	return `\n${hint.trim()}`;
 }
 
-/** Place an inherited-model child on the local GPU with a free slot; see `local-slot-routing.ts`. */
+/** Give a child on a rig model a slot on a GPU that has one; see `local-slot-routing.ts`. */
 async function acquireLocalSlot(
 	request: StructuredSubagentRequest,
 	policy: EffectiveSubagentPolicy,
 ): Promise<LocalSlotRoute | undefined> {
 	const { session } = request;
-	if (!policy.inheritsModel || !policy.modelOverride?.length || !session.modelRegistry) return undefined;
+	if (policy.preparedSession || !policy.modelOverride?.length || !session.modelRegistry) return undefined;
 	if (!cfgTaskLocalSlotRouting.get(session.settings)) return undefined;
 	const nested = (session.taskDepth ?? 0) > 0;
+	const activePattern = session.getActiveModelString?.();
 	const main = AgentRegistry.global().get(MAIN_AGENT_ID)?.session?.model;
 	return routeToLocalSlot({
 		patterns: policy.modelOverride,
+		pinned: !policy.inheritsModel,
 		mainModel:
 			main ??
-			(nested
+			(nested || !activePattern
 				? undefined
-				: resolveModelOverride(policy.modelOverride, session.modelRegistry, session.settings).model),
+				: resolveModelOverride([activePattern], session.modelRegistry, session.settings).model),
 		registry: session.modelRegistry,
 		settings: session.settings,
 		wait: !nested,

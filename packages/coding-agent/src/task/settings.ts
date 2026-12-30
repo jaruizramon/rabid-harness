@@ -323,7 +323,7 @@ export const cfgTaskLocalSlotRouting = register({
 		group: "Subagents",
 		label: "Local Slot Routing",
 		description:
-			"Before a subagent inherits a local model, check every GPU's slots and run it where one is free, keeping a slot for the main session. Subagents may run on a different local model than the session",
+			"Before a subagent runs on a local model, check every GPU's slots and run it where one is free, keeping a slot for the main session. Subagents may run on a different local model than the one asked for",
 	},
 });
 
