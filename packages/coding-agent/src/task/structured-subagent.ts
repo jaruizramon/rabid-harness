@@ -9,7 +9,12 @@ import * as os from "node:os";
 import path from "node:path";
 import { $env, prompt, Snowflake } from "@rabid/utils";
 import { shortenPath } from "@rabid/tui/render/render-utils";
-import { resolveAgentModelSelection, resolveConfiguredModelPatterns } from "../config/model-resolver";
+import {
+	inheritsSessionModel,
+	resolveAgentModelSelection,
+	resolveConfiguredModelPatterns,
+	resolveModelOverride,
+} from "../config/model-resolver";
 import { type OAuthAccountPools, validateAgentAccountPools } from "../config/account-pools";
 import {
 	type CompactionThresholdPair,
@@ -27,7 +32,7 @@ import planModeSubagentPrompt from "../prompts/system/plan-mode-subagent.md" wit
 import subagentUserPromptTemplate from "../prompts/system/subagent-user-prompt.md" with { type: "text" };
 import isolationRecoveryHintTemplate from "../prompts/tools/isolation-recovery-hint.md" with { type: "text" };
 import salvagedChildHintTemplate from "../prompts/tools/salvaged-child-hint.md" with { type: "text" };
-import { MAIN_AGENT_ID } from "../registry/agent-registry";
+import { AgentRegistry, MAIN_AGENT_ID } from "../registry/agent-registry";
 import type { TaskEffort } from "@rabid/tui/thinking";
 import type { ToolSession } from "../tools";
 import { isIrcEnabled } from "../irc/messaging";
@@ -46,6 +51,7 @@ import {
 	runIsolatedSubprocess,
 } from "./isolation-runner";
 import { generateTaskName, sanitizeAgentId } from "./name-generator";
+import { type LocalSlotRoute, routeToLocalSlot } from "./local-slot-routing";
 import { AgentOutputManager } from "./output-manager";
 import { resolveSpawnPolicy } from "./spawn-policy";
 import { isBundledSeance, prepareSeance, type PreparedSeanceSession } from "./seance";
@@ -72,6 +78,7 @@ import {
 	cfgTaskIsolationApply,
 	cfgTaskIsolationEnabled,
 	cfgTaskIsolationMerge,
+	cfgTaskLocalSlotRouting,
 	cfgTaskMaxRecursionDepth,
 } from "./settings";
 
@@ -174,8 +181,10 @@ export interface EffectiveSubagentPolicy {
 	preparedSession?: PreparedSeanceSession;
 	/** Explicit pre-expansion model role alias selected for this run. */
 	modelRole?: string;
-	/** Extension routing note explaining a `before_subagent_spawn` model replacement. */
+	/** Why the model was replaced: a `before_subagent_spawn` note, or the local GPU slot chosen. */
 	modelRoute?: string;
+	/** The model was inherited from the session, not chosen by the caller, settings, or the agent. */
+	inheritsModel?: boolean;
 	/** Exact-name `task.agentServiceTierOverrides` entry for this agent, applied after model resolution. */
 	serviceTierOverride?: ServiceTierInheritSettingValue;
 	/** Exact-name entry normalized to both child compaction threshold fields. */
@@ -440,6 +449,14 @@ export async function resolveEffectiveSubagentPolicy(
 	// from different sources: the expansion below discards the alias, and the
 	// child's inherited retry-fallback chain is keyed off the role.
 	const { patterns: modelOverride, role: modelRole } = resolveAgentModelSelection(modelResolution);
+	const inheritsModel =
+		!hasPreparedSeance &&
+		inheritsSessionModel(
+			modelResolution.requestModel,
+			modelResolution.settingsOverride,
+			effectiveAgent.model,
+			request.session.settings,
+		);
 	const isolationEnabled = cfgTaskIsolationEnabled.get(request.session.settings);
 	const isIsolated = request.isolation?.requested === true;
 	if (isIsolated && !isolationEnabled) {
@@ -456,6 +473,7 @@ export async function resolveEffectiveSubagentPolicy(
 		modelOverride,
 		preparedSession: preparedSeance?.session,
 		modelRole,
+		inheritsModel,
 		serviceTierOverride,
 		compactionThresholdOverride,
 		oauthAccountPools,
@@ -515,7 +533,7 @@ async function applySpawnHook(
 	if (spawnResult?.model === undefined) return policy;
 	const replacement = resolveConfiguredModelPatterns(spawnResult.model, request.session.settings);
 	if (replacement.length === 0) return policy;
-	return { ...policy, modelOverride: replacement, modelRoute: spawnResult.note };
+	return { ...policy, modelOverride: replacement, modelRoute: spawnResult.note, inheritsModel: false };
 }
 
 /** Reserve a session-global agent id only after preflight has succeeded. */
@@ -815,12 +833,53 @@ function describeSalvagedWork(result: SingleResult): string {
 	return `\n${hint.trim()}`;
 }
 
+/** Place an inherited-model child on the local GPU with a free slot; see `local-slot-routing.ts`. */
+async function acquireLocalSlot(
+	request: StructuredSubagentRequest,
+	policy: EffectiveSubagentPolicy,
+): Promise<LocalSlotRoute | undefined> {
+	const { session } = request;
+	if (!policy.inheritsModel || !policy.modelOverride?.length || !session.modelRegistry) return undefined;
+	if (!cfgTaskLocalSlotRouting.get(session.settings)) return undefined;
+	const nested = (session.taskDepth ?? 0) > 0;
+	const main = AgentRegistry.global().get(MAIN_AGENT_ID)?.session?.model;
+	return routeToLocalSlot({
+		patterns: policy.modelOverride,
+		mainModel:
+			main ??
+			(nested
+				? undefined
+				: resolveModelOverride(policy.modelOverride, session.modelRegistry, session.settings).model),
+		registry: session.modelRegistry,
+		settings: session.settings,
+		wait: !nested,
+		signal: request.signal,
+	});
+}
+
+/**
+ * Execute a validated subagent on the local GPU slot it was given, if any,
+ * and hold that slot until the run settles.
+ */
+export async function runStructuredSubagent(request: StructuredSubagentRequest): Promise<StructuredSubagentResult> {
+	const policy = await applySpawnHook(request, await resolveEffectiveSubagentPolicy(request));
+	const slot = await acquireLocalSlot(request, policy);
+	if (!slot) return runWithPolicy(request, policy);
+	try {
+		return await runWithPolicy(request, { ...policy, modelOverride: [slot.pattern], modelRoute: slot.note });
+	} finally {
+		slot.release();
+	}
+}
+
 /**
  * Execute a validated subagent. Preflight errors occur before any artifact
  * lease or child dispatch; callers keep responsibility for their result text.
  */
-export async function runStructuredSubagent(request: StructuredSubagentRequest): Promise<StructuredSubagentResult> {
-	const policy = await applySpawnHook(request, await resolveEffectiveSubagentPolicy(request));
+async function runWithPolicy(
+	request: StructuredSubagentRequest,
+	policy: EffectiveSubagentPolicy,
+): Promise<StructuredSubagentResult> {
 	const lease = await leaseArtifacts(request.session, request.invocationKind);
 	let changesApplied: boolean | null = null;
 	let mergeSummary = "";

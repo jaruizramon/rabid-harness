@@ -314,6 +314,19 @@ export const cfgTaskMaxConcurrency = register({
 	},
 });
 
+export const cfgTaskLocalSlotRouting = register({
+	id: "task.localSlotRouting",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "tasks",
+		group: "Subagents",
+		label: "Local Slot Routing",
+		description:
+			"Before a subagent inherits a local model, check every GPU's slots and run it where one is free, keeping a slot for the main session. Subagents may run on a different local model than the session",
+	},
+});
+
 export const cfgTaskEnableLsp = register({
 	id: "task.enableLsp",
 	type: "boolean",

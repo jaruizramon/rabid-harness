@@ -1327,6 +1327,25 @@ export function resolveAgentModelSelection(options: AgentModelPatternResolutionO
 	return { patterns, role: resolveExplicitModelRole(source, options.settings) };
 }
 
+/**
+ * Whether a subagent runs on the session's model because nothing chose one:
+ * no caller model, no settings override, and an agent that names no model or
+ * a session-inheriting alias whose own role is not configured.
+ */
+export function inheritsSessionModel(
+	requestModel: string | string[] | undefined,
+	settingsOverride: string | string[] | undefined,
+	agentModel: string | string[] | undefined,
+	settings: Settings,
+): boolean {
+	if (normalizeModelPatternList(requestModel).length > 0) return false;
+	if (normalizeModelPatternList(settingsOverride).length > 0) return false;
+	const patterns = normalizeModelPatternList(agentModel);
+	if (patterns.length === 0) return true;
+	if (patterns.length > 1 || !isSessionInheritedAgentPattern(patterns[0]!)) return false;
+	return resolveExplicitModelRole(patterns, settings) !== "task" || !settings.getModelRole("task")?.trim();
+}
+
 /** Effective agent model patterns alone, for callers with no interest in role identity. */
 export function resolveAgentModelPatterns(options: AgentModelPatternResolutionOptions): string[] {
 	return resolveEffectiveAgentModelSelection(options).patterns;

@@ -231,8 +231,22 @@ export async function fetchLocalRigSnapshot(signal?: AbortSignal): Promise<Local
 	return { model: model.id, slots: summary?.slots, busy: summary?.busy ?? undefined };
 }
 
-export async function fetchManagerState(signal?: AbortSignal): Promise<LlamaManagerState> {
-	const response = await fetch(`${managerUrl()}/api/state`, { signal: signalFor(STATE_TIMEOUT_MS, signal) });
+/**
+ * State of every GPU's manager, the primary first. The primary relays the
+ * second GPU's under `/gpu1`; a rig without one answers with an error, which
+ * leaves just the primary. Rejects when the primary does not answer.
+ */
+export async function fetchLocalGpuStates(signal?: AbortSignal): Promise<LlamaManagerState[]> {
+	const [primary, second] = await Promise.allSettled([
+		fetchManagerState(signal),
+		fetchManagerState(signal, "/gpu1/api/state"),
+	]);
+	if (primary.status === "rejected") throw primary.reason;
+	return second.status === "fulfilled" ? [primary.value, second.value] : [primary.value];
+}
+
+export async function fetchManagerState(signal?: AbortSignal, route = "/api/state"): Promise<LlamaManagerState> {
+	const response = await fetch(`${managerUrl()}${route}`, { signal: signalFor(STATE_TIMEOUT_MS, signal) });
 	if (!response.ok) throw new Error(`llama-manager state: HTTP ${response.status}`);
 	const payload: unknown = await response.json();
 	if (!isRecord(payload) || !Array.isArray(payload.models)) {
